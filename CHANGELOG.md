@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.3
+
+- The TV connects again when Home Assistant holds a device whose identifier has more than two parts, such as a HomeKit Bridge or Bond device. Before, every status request failed with a server error and the TV kept saying it could not reach Home Assistant.
+
 ## 1.1.2
 
 - Foyer shows its own icon on the Devices & services page instead of the grey "icon not available" box.

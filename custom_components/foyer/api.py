@@ -248,7 +248,9 @@ class Runtime:
         entities = {}
         for item in er.async_get(self.hass).entities.values():
             device = devices.async_get(item.device_id) if item.device_id else None
-            roku = next((ident for domain, ident in device.identifiers if domain == "roku"), None) if device else None
+            # A device identifier can hold more than two parts (HomeKit Bridge and Bond devices use three), so read it by
+            # position: one such device anywhere in the registry made every status request fail (issue 1).
+            roku = next((ident[1] for ident in device.identifiers if len(ident) >= 2 and ident[0] == "roku"), None) if device else None
             entities[item.entity_id] = {"roku": roku,
                 "area": item.area_id or (device.area_id if device else None), "device": item.device_id,
                 "device_class": item.device_class or item.original_device_class, "hidden": item.hidden_by is not None,

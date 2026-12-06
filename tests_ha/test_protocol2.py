@@ -136,6 +136,25 @@ async def test_area_inclusion_follows_the_registry(hass, tv):
     assert "switch.outlet" not in [device["id"] for device in (await tv())["home"]["devices"]]
 
 
+async def test_device_identifiers_with_more_than_two_parts(hass, tv):
+    """Issue 1: a device identifier can hold three parts (HomeKit Bridge, Bond); status answered 500 on 1.1.2."""
+    source = MockConfigEntry(domain="test")
+    source.add_to_hass(hass)
+    devices = dr.async_get(hass)
+    bridged = devices.async_get_or_create(config_entry_id=source.entry_id, identifiers={("homekit", "bridge-1", "7")})
+    own = devices.async_get_or_create(config_entry_id=source.entry_id,
+                                      identifiers={("other", "hub-2", "4"), ("roku", "X00400ABCDEF")})
+    registry_entity(hass, "light.bridged", "living_room", device_id=bridged.id)
+    registry_entity(hass, "media_player.bedroom_tv", "living_room", device_id=own.id)
+    hass.states.async_set("light.bridged", "off", {"friendly_name": "Bridged lamp"})
+    hass.states.async_set("media_player.bedroom_tv", "on", {"friendly_name": "Bedroom TV"})
+    hass.config_entries.async_update_entry(tv.entry, unique_id="X00400ABCDEF")
+    ids = [device["id"] for device in (await tv(player="idle"))["home"]["devices"]]
+    assert "light.bridged" in ids
+    # The 2-part roku identifier is still found next to a 3-part one, so this TV's own player stays off its own screen.
+    assert "media_player.bedroom_tv" not in ids
+
+
 async def test_weather_forecast_is_cached_in_the_background(hass, tv):
     hass.states.async_set("weather.home", "partlycloudy", {"temperature": 61.4, "temperature_unit": "°F"})
     calls = async_mock_service(hass, "weather", "get_forecasts", response={"weather.home": {"forecast": [
