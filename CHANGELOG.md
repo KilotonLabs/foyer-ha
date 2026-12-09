@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- Resume after a power cut. Each TV registers a resume key and its server address once per launch (`POST /api/foyer/register`). When a TV stops polling while Foyer is still in front, Home Assistant sends it a resume input, at most once a minute. The TV proves it holds the key (`GET` and `POST /api/foyer/resume`) and receives a new token, which replaces the old one. TVs paired before this update keep working and register at their next launch.
+- Discovery updates the saved address of a paired TV it finds again.
+- Revoking a TV in Configure also removes its resume key and server address.
+- A TV cannot register a resume key built from an all-zero client id (HTTP 409, `resume_key_taken`). A TV paired again by hand while its older entry still exists registers normally, and its resume key moves from the older entry to the new one.
+
 ## 1.1.3
 
 - The TV connects again when Home Assistant holds a device whose identifier has more than two parts, such as a HomeKit Bridge or Bond device. Before, every status request failed with a server error and the TV kept saying it could not reach Home Assistant.

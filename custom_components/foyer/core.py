@@ -99,6 +99,93 @@ def activate_pairing(pairing: dict, now: float | None = None) -> dict:
     return {**pairing, "pair_expires": (time.time() if now is None else now) + PAIR_TTL}
 
 
+# --- Power-loss resume: a TV that lost its token proves it holds its resume key and gets a new token. ---
+
+RESUME_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
+# A key built from an all-zero client id would be the same on every TV, so it is never stored. Foyer 1.0.3 sends
+# no key for such an id; this covers any other client.
+SHARED_RESUME_KEYS = frozenset(hashlib.sha256(("foyer-resume-v1|" + zero_id).encode("ascii")).hexdigest()
+                               for zero_id in ("000000000000", "00000000-0000-0000-0000-000000000000"))
+RESUME_NONCE_RE = re.compile(r"^[0-9a-f]{32}$")
+ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.\[\]:-]{1,200}$")
+RESUME_NONCE_TTL = 60
+RESUME_NONCE_LIMIT = 64
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def server_origin(value) -> str | None:
+    """The value when it is an http(s) origin (scheme, host, optional port) with no path, query or credentials."""
+    if not isinstance(value, str) or not ORIGIN_RE.fullmatch(value):
+        return None
+    try:
+        parts = urlsplit(value)
+        parts.port  # Raises ValueError for a port that is not a number in range.
+    except ValueError:
+        return None
+    return value if parts.hostname and not (parts.path or parts.query or parts.fragment or parts.username or parts.password) else None
+
+
+def host_port(origin: str) -> tuple | None:
+    """(host, port) of an origin, the host lower-cased and the port defaulted by the scheme."""
+    try:
+        parts = urlsplit(origin)
+        return parts.hostname, DEFAULT_PORTS[parts.scheme] if parts.port is None else parts.port
+    except (ValueError, KeyError):
+        return None
+
+
+def host_header_is(origin: str, header) -> bool:
+    """Whether the Host header of a request names the same host and port as the server origin the TV claims.
+    A Host header without a port takes the default port of the origin's scheme."""
+    if not isinstance(header, str) or not header or len(header) > 255:
+        return False
+    claimed = host_port(origin)
+    try:
+        parts = urlsplit("//" + header)
+        seen = (parts.hostname, DEFAULT_PORTS[urlsplit(origin).scheme] if parts.port is None else parts.port)
+    except (ValueError, KeyError):
+        return False
+    return claimed is not None and claimed[0] is not None and seen == claimed
+
+
+def resume_mac(key: str, message: str) -> str:
+    """HMAC-SHA256, lowercase hex. The key bytes are the 64 hex characters as ASCII, as on the TV."""
+    return hmac.new(key.encode("ascii"), message.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def resume_proof(key: str, server: str, ha_nonce: str, tv_nonce: str) -> str:
+    return resume_mac(key, f"tv|{server}|{ha_nonce}|{tv_nonce}")
+
+
+def resume_answer(key: str, server: str, tv_nonce: str, ha_nonce: str, token: str) -> str:
+    return resume_mac(key, f"ha|{server}|{tv_nonce}|{ha_nonce}|{token}")
+
+
+class ResumeNonces:
+    """Single-use challenges for resume, in memory only: gone after 60 s, at most 64 waiting (oldest dropped first)."""
+    def __init__(self):
+        self.items: OrderedDict[str, float] = OrderedDict()
+
+    def new(self, now: float | None = None) -> str:
+        now = time.monotonic() if now is None else now
+        self._expire(now)
+        nonce = secrets.token_hex(16)
+        self.items[nonce] = now
+        while len(self.items) > RESUME_NONCE_LIMIT:
+            self.items.popitem(last=False)
+        return nonce
+
+    def take(self, nonce, now: float | None = None) -> bool:
+        """True once for a nonce that is still valid; it is consumed either way."""
+        now = time.monotonic() if now is None else now
+        self._expire(now)
+        return isinstance(nonce, str) and self.items.pop(nonce, None) is not None
+
+    def _expire(self, now: float) -> None:
+        while self.items and now - next(iter(self.items.values())) >= RESUME_NONCE_TTL:
+            self.items.popitem(last=False)
+
+
 def _entity_list(values, domains=None) -> bool:
     return all(isinstance(v, str) and ENTITY_RE.fullmatch(v) and (domains is None or v.split(".")[0] in domains) for v in values)
 

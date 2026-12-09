@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import ipaddress
 import json
 import logging
 import secrets
 import time
+from urllib.parse import urlencode
 
 from aiohttp import ClientError, ClientTimeout, web
 from yarl import URL
@@ -14,8 +16,10 @@ from homeassistant.components.http import HomeAssistantView
 
 from .core import (
     MOTION_CLASSES, LIBRARY_LIMIT, library_id, library_item, restream_sources, short_title,
-    COMMAND_ID_RE, HA_MASTER_RE, POLL_SECONDS, PROTOCOL, ActionGate, AddressRateLimit, PendingPairings, RateLimit,
-    HOME_SCREEN, TvLink, build_home, clamp_width, control_call, digest, forecast_range, is_app_name, matches, parse_active_app, parse_apps, rev_of,
+    COMMAND_ID_RE, HA_MASTER_RE, POLL_SECONDS, PROTOCOL, RESUME_KEY_RE, RESUME_NONCE_RE, SHARED_RESUME_KEYS, ActionGate, AddressRateLimit, PendingPairings,
+    RateLimit, ResumeNonces,
+    HOME_SCREEN, TvLink, build_home, clamp_width, control_call, digest, forecast_range, host_header_is, is_app_name, matches, parse_active_app,
+    parse_apps, resume_answer, resume_proof, rev_of, server_origin,
 )
 
 from .media import ConvertError, Media, NeedsConversion, NoRoom
@@ -29,6 +33,8 @@ RENDERER_TIMEOUT = ClientTimeout(total=45, sock_connect=5)
 WAKE_GRACE = 4  # Seconds for a foreground TV to poll after an input event.
 FORECAST_AGE = 1800
 STREAM_FEATURE = 2
+RESUME_WATCH_SECONDS = 20  # How often a TV that stopped polling is looked at.
+RESUME_PUSH_GAP = 60  # Seconds between two resume pushes to the same TV.
 
 
 def lan_host(value, loopback=True):
@@ -76,6 +82,10 @@ class Runtime:
         self.gates = {}
         # Per network address, so one device sending bad codes or tokens cannot lock out the others.
         self.pair_limit = AddressRateLimit(10, 60, 60)
+        self.resume_limit = AddressRateLimit(10, 60, 60)
+        self.resume_nonces = ResumeNonces()
+        self.resume_pushed = {}  # entry_id -> when the TV was last sent a resume push (monotonic)
+        self.resume_busy = False
         self.reject_limit = AddressRateLimit(30, 240, 60)
         self.tv_limits = {}
         self.frame_limits = {}
@@ -236,6 +246,57 @@ class Runtime:
                     raise ValueError("renderer_failed")
                 return await read_capped(response, MAX_FRAME), response.content_type
 
+    def watch_resume(self):
+        """Look every 20 s for a TV that stopped polling while Foyer is still in front (power came back); returns the cancel."""
+        from datetime import timedelta
+        from homeassistant.helpers.event import async_track_time_interval
+
+        async def tick(_now):
+            await self.resume_tick()
+
+        return async_track_time_interval(self.hass, tick, timedelta(seconds=RESUME_WATCH_SECONDS), name="foyer resume watch",
+                                         cancel_on_shutdown=True)
+
+    async def resume_tick(self):
+        if self.resume_busy:
+            return
+        self.resume_busy = True
+        try:
+            for entry_id in list(self.entries):
+                await self.resume_push(entry_id)
+        finally:
+            self.resume_busy = False
+
+    async def resume_push(self, entry_id):
+        """Tell one TV to resume, when it has a resume key, is silent, and shows Foyer. At most one push a minute."""
+        entry, link = self.entries.get(entry_id), self.links.get(entry_id)
+        key = entry.data.get("resume_key") if entry is not None else None
+        if link is None or not isinstance(key, str) or not RESUME_KEY_RE.fullmatch(key) or link.online() or not link.app_id:
+            return
+        now = time.monotonic()
+        if now - self.resume_pushed.get(entry_id, -RESUME_PUSH_GAP) < RESUME_PUSH_GAP:
+            return
+        host = self.host(entry_id)
+        if host is None:
+            return
+        status, data = await ecp(self.hass, host, "/query/active-app", "get")
+        app = parse_active_app(data.decode("utf-8", "replace")) if status == 200 else None
+        if app is None or app[0] != link.app_id or link.online() or self.entries.get(entry_id) is not entry or not self.paired(entry_id):
+            return
+        server = entry.data.get("tv_server") or self._local_url()
+        if not server:
+            return
+        self.resume_pushed[entry_id] = time.monotonic()
+        query = urlencode({"contentId": "resume", "mediaType": "special", "server": server, "nonce": secrets.token_hex(8)})
+        await ecp(self.hass, host, f"/input?{query}")
+
+    def _local_url(self):
+        from homeassistant.helpers.network import NoURLAvailableError, get_url
+        try:
+            return get_url(self.hass, allow_external=False, allow_cloud=False, prefer_external=False)
+        except NoURLAvailableError:
+            return None
+
     def registry_view(self):
         """Areas and entity registry facts core.py needs, as plain data."""
         from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er, floor_registry as fr
@@ -384,9 +445,13 @@ class FoyerView(HomeAssistantView):
         return error("pairing_required", 401)
 
     async def get(self, request, operation):
-        if operation not in {"status", "frame", "camera"}:
+        if operation not in {"status", "frame", "camera", "resume"}:
             return error("not_found", 404)
         runtime = self.runtime
+        if operation == "resume":  # A TV that lost its token has nothing to authenticate with yet.
+            if not runtime.resume_limit.allow(request.remote):
+                return error("rate_limited", 429)
+            return reply({"protocol": PROTOCOL, "nonce": runtime.resume_nonces.new()})
         entry = runtime.authenticate(request.headers.get("Authorization"))
         if entry is None:
             return self._rejected(request)
@@ -441,10 +506,11 @@ class FoyerView(HomeAssistantView):
     async def post(self, request, operation):
         runtime = self.runtime
         # TV requests do not carry browser Origin headers. No cross-origin API.
-        if request.headers.get("Origin") or operation not in {"pair", "control", "stream", "return", "browse", "play", "convert"}:
+        if request.headers.get("Origin") or operation not in {"pair", "control", "stream", "return", "browse", "play", "convert",
+                                                              "register", "resume"}:
             return error("forbidden", 403)
-        if operation == "pair":
-            if not runtime.pair_limit.allow(request.remote):
+        if operation in ("pair", "resume"):
+            if not (runtime.pair_limit if operation == "pair" else runtime.resume_limit).allow(request.remote):
                 return error("rate_limited", 429)
         else:
             entry = runtime.authenticate(request.headers.get("Authorization"))
@@ -458,6 +524,8 @@ class FoyerView(HomeAssistantView):
             return error("invalid_request", 400)
         if operation == "pair":
             return await self.pair(data)
+        if operation == "resume":
+            return await self.resume(request, data)
         # Reading a slow request body yields to revocation, re-pairing or unload.
         entry = runtime.authenticate(request.headers.get("Authorization"))
         if entry is None:
@@ -470,7 +538,7 @@ class FoyerView(HomeAssistantView):
                           ", 4K" if caps["uhd"] else "")
             link.caps = caps
         handler = {"control": self.control, "stream": self.stream, "return": self.go_back, "browse": self.browse,
-                   "play": self.play, "convert": self.convert}[operation]
+                   "play": self.play, "convert": self.convert, "register": self.register_tv}[operation]
         return await handler(entry, settings, data)
 
     async def pair(self, data):
@@ -495,6 +563,45 @@ class FoyerView(HomeAssistantView):
         except TimeoutError:
             _LOGGER.debug("Discovery pairing entry not ready yet")
         return reply({"protocol": PROTOCOL, "token": token})
+
+    async def register_tv(self, entry, settings, data):
+        """The TV's resume key and the server address it saved; sent once per launch, stored only when it changed."""
+        key, server = data.get("resume_key"), data.get("server")
+        if not isinstance(key, str) or not RESUME_KEY_RE.fullmatch(key) or server_origin(server) is None:
+            return error("invalid_request", 400)
+        # A key every TV would share is refused. The key differs per TV, so another entry holding it is this TV's
+        # older entry (a buyer who paired again by hand): the key moves here, so resume finds one entry only.
+        if key in SHARED_RESUME_KEYS:
+            return error("resume_key_taken", 409)
+        for other in list(self.runtime.entries.values()):
+            if other is not entry and other.data.get("resume_key") == key:
+                self.runtime.hass.config_entries.async_update_entry(
+                    other, data={name: value for name, value in other.data.items() if name not in ("resume_key", "tv_server")})
+        if (entry.data.get("resume_key"), entry.data.get("tv_server")) != (key, server):
+            self.runtime.hass.config_entries.async_update_entry(entry, data={**entry.data, "resume_key": key, "tv_server": server})
+        return reply({"protocol": PROTOCOL})
+
+    async def resume(self, request, data):
+        """A TV that lost its token proves it holds its resume key and gets a new token, which it proves in turn."""
+        runtime = self.runtime
+        server, ha_nonce, tv_nonce, proof = (data.get(name) for name in ("server", "ha_nonce", "tv_nonce", "proof"))
+        valid = runtime.resume_nonces.take(ha_nonce)  # Consumed whatever happens next.
+        if not (isinstance(ha_nonce, str) and isinstance(tv_nonce, str) and RESUME_NONCE_RE.fullmatch(tv_nonce) and isinstance(proof, str)
+                and RESUME_KEY_RE.fullmatch(proof) and server_origin(server) is not None):
+            return error("invalid_request", 400)
+        if not valid or not host_header_is(server, request.headers.get("Host")):
+            return error("resume_failed", 401)
+        for entry in list(runtime.entries.values()):
+            key = entry.data.get("resume_key")
+            if (not isinstance(key, str) or not RESUME_KEY_RE.fullmatch(key) or not runtime.paired(entry.entry_id)
+                    or not hmac.compare_digest(resume_proof(key, server, ha_nonce, tv_nonce), proof)):
+                continue
+            token = secrets.token_urlsafe(32)
+            runtime.hass.config_entries.async_update_entry(
+                entry, data={**entry.data, "token_hash": digest(token), "pair_hash": "", "pair_expires": 0})
+            runtime.gates.pop(entry.entry_id, None)
+            return reply({"protocol": PROTOCOL, "token": token, "proof": resume_answer(key, server, tv_nonce, ha_nonce, token)})
+        return error("resume_failed", 401)
 
     async def control(self, entry, settings, data):
         runtime = self.runtime

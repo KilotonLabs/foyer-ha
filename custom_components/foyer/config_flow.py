@@ -101,7 +101,8 @@ class FoyerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_ssdp(self, discovery_info):
         from .api import ecp, lan_host
-        host = lan_host(urlsplit(discovery_info.ssdp_location or "").hostname, loopback=False)
+        raw_host = urlsplit(discovery_info.ssdp_location or "").hostname
+        host = lan_host(raw_host, loopback=False)
         if host is None:
             return self.async_abort(reason="cannot_connect")
         info_status, info = await ecp(self.hass, host, "/query/device-info", "get")
@@ -110,7 +111,10 @@ class FoyerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if device is None or apps_status != 200:
             return self.async_abort(reason="cannot_connect")
         await self.async_set_unique_id(device["serial"])
-        self._abort_if_unique_id_configured()
+        # A known TV that moved to a new address: keep the address current so casts can still wake it. A revoked TV
+        # (no token) is not given its address back.
+        known = next((entry for entry in self._async_current_entries(include_ignore=False) if entry.unique_id == device["serial"]), None)
+        self._abort_if_unique_id_configured(updates={"tv_host": raw_host} if known is not None and known.data.get("token_hash") else None)
         app_id = find_app(parse_apps(apps.decode("utf-8", "replace")))
         if app_id is None:
             return self.async_abort(reason="app_not_installed")
@@ -258,7 +262,8 @@ class FoyerOptionsFlow(config_entries.OptionsFlow):
     async def async_step_revoke(self, user_input=None):
         if user_input is not None:
             # The TV's address goes too, so nothing can launch the app on a TV that no longer has access.
-            data = {key: value for key, value in self.config_entry.data.items() if key not in {"tv_host", "tv_app"}}
+            data = {key: value for key, value in self.config_entry.data.items()
+                    if key not in {"tv_host", "tv_app", "resume_key", "tv_server"}}
             self.hass.config_entries.async_update_entry(self.config_entry, data={
                 **data, "token_hash": "", "pair_hash": "", "pair_expires": 0})
             runtime = self.hass.data.get(DOMAIN)

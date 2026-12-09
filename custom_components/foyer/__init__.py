@@ -18,6 +18,8 @@ async def async_setup(hass, config):
     hass.http.register_view(FoyerView(runtime))
     hass.http.register_view(MediaView(runtime.media))
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, runtime.media.shutdown)
+    stop_watching = runtime.watch_resume()
+    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, lambda _event: stop_watching())
     async_setup_services(hass)
     return True
 
@@ -46,6 +48,6 @@ async def async_unload_entry(hass, entry):
         return False
     runtime = hass.data[DOMAIN]
     for registry in (runtime.entries, runtime.gates, runtime.tv_limits, runtime.frame_limits, runtime.camera_limits,
-                     runtime.control_limits, runtime.links):
+                     runtime.control_limits, runtime.links, runtime.resume_pushed):
         registry.pop(entry.entry_id, None)
     return True
