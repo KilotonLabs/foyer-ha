@@ -12,7 +12,7 @@ dist = root / "dist"
 checksums = json.loads((dist / "checksums.json").read_text())
 name = "foyer-integration.zip"
 allowed = {"custom_components/foyer/" + item for item in
-           ["__init__.py", "api.py", "core.py", "config_flow.py", "diagnostics.py", "media.py", "media_player.py", "playback.py", "services.py", "services.yaml",
+           ["__init__.py", "api.py", "core.py", "config_flow.py", "diagnostics.py", "media.py", "media_player.py", "playback.py", "services.py", "thumbs.py", "services.yaml",
             "manifest.json", "strings.json", "translations/en.json", "LICENSE", "brand/icon.png", "brand/icon@2x.png"]}
 ICON_SIZES = {"brand/icon.png": 256, "brand/icon@2x.png": 512}
 

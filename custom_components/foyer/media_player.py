@@ -18,6 +18,7 @@ from .media import Media, NeedsConversion, NoRoom, converted_id
 from .playback import DEFAULT_CAPS
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.util import dt as dt_util
 
 from .core import (
@@ -161,7 +162,7 @@ class FoyerPlayer(MediaPlayerEntity):
         extra = kwargs.get("extra") or {}
         announce = bool(kwargs.get("announce"))
         spoken = spoken_text(media_id)
-        mime = hint = path = None
+        mime = hint = path = duration = None
         source_id = media_id
         if media_source.is_media_source_id(media_id):
             try:
@@ -185,6 +186,7 @@ class FoyerPlayer(MediaPlayerEntity):
             camera_state = self.hass.states.get(camera)
             title = short_title(extra.get("title") or (camera_state.name if camera_state else camera))
             self._send("view", (title, MediaType.IMAGE, "Camera"), camera=camera, title=title, refresh=2)
+            self.runtime.thumbs.end_tv(self.entry.entry_id)
             return
         # Roku's player never leaves a master playlist whose only variant lacks RESOLUTION, which is
         # what HA's stream component serves. Its media playlist plays directly (LL-HLS included).
@@ -197,6 +199,7 @@ class FoyerPlayer(MediaPlayerEntity):
             media: Media = self.runtime.media
             caps = self.link.caps or DEFAULT_CAPS
             plan, summary = await media.choose(str(path), caps)
+            duration = (summary or {}).get("duration")
             if plan == "convert":
                 raise NeedsConversion(source_id, str(path), summary)
             if plan == "no_room":
@@ -206,20 +209,46 @@ class FoyerPlayer(MediaPlayerEntity):
                 media_id, fmt = resolved.url, "mkv"
             elif plan == "repackage":
                 session = await media.start(self.entry.entry_id, source_id, str(path), summary, caps)
+                thumbs = await self._thumbs(kind, announce, source_id, path, None, duration)
                 # The TV may restart it elsewhere (?start=), so it keeps its place by the file, not the address.
                 command = self._send("play", (title, content_type, "Foyer"), media=kind, format="hls", url=media.url(session),
-                                     title=title, refresh=0, key=source_id[-200:], length=int(summary["duration"]), restart=True)
+                                     title=title, refresh=0, key=source_id[-200:], length=int(summary["duration"]), restart=True,
+                                     **_thumbs_field(thumbs))
                 session.command_id = command["id"]
+                _bind(thumbs, command)
                 return
         url = async_process_play_media_url(self.hass, media_id, allow_relative_url=True)
         if not url.startswith(("/", "http://", "https://")):
             raise HomeAssistantError("Foyer can only play HTTP(S) media")
         if kind == "image":
             self._send("play", (title, content_type, "Picture"), media=kind, format=fmt, url=url, title=title, refresh=0)
+            self.runtime.thumbs.end_tv(self.entry.entry_id)
             return
         # An announcement plays over whatever is on screen, which the TV then shows again.
         fields = {"announce": True} if announce else {}
-        self._send("play", (title, content_type, "Foyer"), media=kind, format=fmt, url=url, title=title, refresh=0, **fields)
+        thumbs = await self._thumbs(kind, announce, source_id, path, url, duration)
+        command = self._send("play", (title, content_type, "Foyer"), media=kind, format=fmt, url=url, title=title, refresh=0,
+                             **fields, **_thumbs_field(thumbs))
+        _bind(thumbs, command)
+
+    async def _thumbs(self, kind, announce, source_id, path, url, duration):
+        """Seek-bar pictures for an on-demand video (thumbs.py), or None. A new cast replaces the TV's last ones."""
+        thumbs = self.runtime.thumbs
+        if announce:
+            return None  # An announcement plays over the video, which the TV restores with its own pictures.
+        thumbs.end_tv(self.entry.entry_id)
+        if kind != "video" or source_id.startswith(CAMERA_SOURCE):
+            return None  # Pictures, sound and live cameras have nothing to seek through.
+        if path is not None:
+            source = "file:" + str(path)
+        elif url.startswith("/"):
+            try:  # ffmpeg runs on this box, so it reaches Home Assistant at its own internal address.
+                source = get_url(self.hass, allow_external=False, allow_cloud=False).rstrip("/") + url
+            except NoURLAvailableError:
+                return None
+        else:
+            source = url
+        return await thumbs.offer(self.entry.entry_id, source, duration)
 
     async def async_browse_media(self, media_content_type=None, media_content_id=None):
         return await media_source.async_browse_media(self.hass, media_content_id, content_filter=_is_playable)
@@ -249,6 +278,7 @@ class FoyerPlayer(MediaPlayerEntity):
             raise ServiceValidationError("Use the dashboard and view paths from the dashboard's URL.") from err
         title = short_title(path.strip("/"))
         self._send("view", (title, "dashboard", "Dashboard"), path=path, title=title, refresh=max(2, min(60, int(refresh_seconds))))
+        self.runtime.thumbs.end_tv(self.entry.entry_id)
 
     def _settings(self):
         return self.entry.options or self.entry.data["settings"]
@@ -279,3 +309,12 @@ class FoyerPlayer(MediaPlayerEntity):
             raise ServiceValidationError(NOT_SELECTED if camera else "Enter a title for the notification.") from err
         if launch or self.link.online():  # A notice for a closed app is dropped, never shown late.
             self.runtime.cast(self.entry.entry_id, command, launch=launch)
+
+
+def _thumbs_field(thumbs) -> dict:
+    return {"thumbs": thumbs.field()} if thumbs is not None else {}
+
+
+def _bind(thumbs, command) -> None:
+    if thumbs is not None:
+        thumbs.command_id = command["id"]  # Its pictures last while the TV plays this command (thumbs.py sweep).

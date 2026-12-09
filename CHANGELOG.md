@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+
+- Seek-bar pictures. A play command for a video carries `thumbs` (`url`, `step` 10, `w` 320, `h` 180 and, when Home Assistant knows the length, `count`). The TV fetches `<url><n>.jpg` for the frame at n x 10 seconds while seeking (Foyer for Roku 1.0.4 and later). Each frame is made on request by Home Assistant's ffmpeg, one at a time, and a newer request from the same TV drops an older one still waiting. Library files, repackaged files and cast addresses are covered; pictures, sound, announcements and live cameras carry no `thumbs`. The address is a random token that ends when the TV stops playing that video (two minutes after, as for repackaged streams) or with the next cast to that TV. ffmpeg reads only files and http(s) addresses for it.
+- A picture, a camera view or a dashboard view cast to a TV also ends that TV's seek-bar token. An announcement leaves it, and the token stays while that TV shows an announcement.
+- A video over six hours sends a larger `step` (its length divided by 2160, rounded up) and a `count` computed with it.
+- ffmpeg reads a Library file with the `file` protocol only and a cast address with `http`, `https`, `tcp`, `tls` and `crypto` only. A cast address is fetched by the Home Assistant host; its pictures are readable only with the token the TV holds.
+
 ## 1.2.0
 
 - Resume after a power cut. Each TV registers a resume key and its server address once per launch (`POST /api/foyer/register`). When a TV stops polling while Foyer is still in front, Home Assistant sends it a resume input, at most once a minute. The TV proves it holds the key (`GET` and `POST /api/foyer/resume`) and receives a new token, which replaces the old one. TVs paired before this update keep working and register at their next launch.

@@ -23,6 +23,7 @@ from .core import (
 )
 
 from .media import ConvertError, Media, NeedsConversion, NoRoom
+from .thumbs import Thumbs
 from .playback import DEFAULT_CAPS, estimate_minutes, playback_plan, tv_caps
 
 _LOGGER = logging.getLogger(__name__)
@@ -78,6 +79,7 @@ class Runtime:
         self.players = {}  # entry_id -> the TV's media player, which plays library items
         self.restreams = {}  # camera entity id -> (source, Stream)
         self.media = Media(hass, self.still_playing)
+        self.thumbs = Thumbs(hass, self.media, self.announcing)
         self.entries = {}
         self.gates = {}
         # Per network address, so one device sending bad codes or tokens cannot lock out the others.
@@ -105,6 +107,11 @@ class Runtime:
         link = self.links.get(session.entry_id)
         return (link is not None and link.online() and link.media_id == session.command_id
                 and link.state in ("playing", "paused", "buffering"))
+
+    def announcing(self, entry_id) -> bool:
+        """Whether a TV is showing an announcement over its video."""
+        link = self.links.get(entry_id)
+        return link is not None and link.online() and link.announcing
 
     def notify(self, entry_id):
         if entry_id in self.links:  # A late wake must not recreate state for an unloaded TV.

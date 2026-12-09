@@ -5,6 +5,7 @@ from homeassistant.helpers import config_validation as cv
 from .core import DOMAIN, migrate_settings
 from .api import FoyerView, Runtime
 from .media import MediaView
+from .thumbs import ThumbsView
 from .services import async_setup_services
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -17,7 +18,9 @@ async def async_setup(hass, config):
     runtime.watch_motion()
     hass.http.register_view(FoyerView(runtime))
     hass.http.register_view(MediaView(runtime.media))
+    hass.http.register_view(ThumbsView(runtime.thumbs))
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, runtime.media.shutdown)
+    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, runtime.thumbs.shutdown)
     stop_watching = runtime.watch_resume()
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, lambda _event: stop_watching())
     async_setup_services(hass)

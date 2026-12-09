@@ -189,6 +189,7 @@ async def test_hls_camera_plays_as_video(hass, tv):
     command = (await tv())["command"]
     assert (command["media"], command["format"]) == ("video", "hls")
     assert command["url"].startswith("/api/hls/abc/playlist.m3u8")  # Roku rejects HA's master playlist.
+    assert "thumbs" not in command and hass.data["foyer"].thumbs.sources == {}  # A live camera has nothing to seek.
 
 
 LAUNCH = "http://127.0.0.1:8060/launch/dev?contentId=cast&mediaType=special"
