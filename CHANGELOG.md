@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.1
+
+- A TV paired with a code typed on the TV gets its Roku serial number as its unique ID: when the TV first polls after pairing, and, for TVs paired by hand before this update, when Home Assistant loads Foyer. Discovery then knows the TV, and a waiting discovery for it is dismissed (issue 3).
+- Discovery of a Roku TV at the address of a TV paired by hand ends as already set up.
+- A serial read at a saved address, before the TV itself has polled, counts only until the TV's own poll confirms or corrects it; discovery does not move that entry's address. Pairing an entry again reads the serial again.
+- Once a TV paired by hand has its serial, its areas no longer list the Roku integration's entities for that same TV, as for a discovered TV.
+
 ## 1.3.0
 
 - Seek-bar pictures. A play command for a video carries `thumbs` (`url`, `step` 10, `w` 320, `h` 180 and, when Home Assistant knows the length, `count`). The TV fetches `<url><n>.jpg` for the frame at n x 10 seconds while seeking (Foyer for Roku 1.0.4 and later). Each frame is made on request by Home Assistant's ffmpeg, one at a time, and a newer request from the same TV drops an older one still waiting. Library files, repackaged files and cast addresses are covered; pictures, sound, announcements and live cameras carry no `thumbs`. The address is a random token that ends when the TV stops playing that video (two minutes after, as for repackaged streams) or with the next cast to that TV. ffmpeg reads only files and http(s) addresses for it.

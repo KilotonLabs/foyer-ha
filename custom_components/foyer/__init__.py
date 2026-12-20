@@ -42,6 +42,7 @@ async def async_setup_entry(hass, entry):
     runtime.entries[entry.entry_id] = entry
     link = runtime.link(entry.entry_id)
     link.remote, link.app_id = entry.data.get("tv_host"), entry.data.get("tv_app")
+    runtime.learn_tv(entry, from_poll=False)  # A TV paired by hand before 1.3.1 still has no unique ID.
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 

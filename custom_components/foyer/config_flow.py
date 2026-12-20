@@ -100,7 +100,7 @@ class FoyerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                                     description_placeholders={"code": self._code})
 
     async def async_step_ssdp(self, discovery_info):
-        from .api import ecp, lan_host
+        from .api import adopt_serial, ecp, lan_host
         raw_host = urlsplit(discovery_info.ssdp_location or "").hostname
         host = lan_host(raw_host, loopback=False)
         if host is None:
@@ -112,9 +112,17 @@ class FoyerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="cannot_connect")
         await self.async_set_unique_id(device["serial"])
         # A known TV that moved to a new address: keep the address current so casts can still wake it. A revoked TV
-        # (no token) is not given its address back.
+        # (no token) is not given its address back, nor is a TV paired by hand whose serial was read only at a saved
+        # address (uid_provisional): that address may now belong to another Roku.
         known = next((entry for entry in self._async_current_entries(include_ignore=False) if entry.unique_id == device["serial"]), None)
-        self._abort_if_unique_id_configured(updates={"tv_host": raw_host} if known is not None and known.data.get("token_hash") else None)
+        trusted = known is not None and known.data.get("token_hash") and not known.data.get("uid_provisional")
+        self._abort_if_unique_id_configured(updates={"tv_host": raw_host} if trusted else None)
+        # A TV paired by hand whose serial is not known yet: its entry saved this address when the TV last polled.
+        for entry in self._async_current_entries(include_ignore=False):
+            if (entry.unique_id is None and entry.data.get("token_hash")
+                    and lan_host(entry.data.get("tv_host"), loopback=False) == host):
+                adopt_serial(self.hass, entry, device["serial"], checked=False, keep_flow=self.flow_id)
+                return self.async_abort(reason="already_configured")
         app_id = find_app(parse_apps(apps.decode("utf-8", "replace")))
         if app_id is None:
             return self.async_abort(reason="app_not_installed")

@@ -19,8 +19,11 @@ from .core import (
     COMMAND_ID_RE, HA_MASTER_RE, POLL_SECONDS, PROTOCOL, RESUME_KEY_RE, RESUME_NONCE_RE, SHARED_RESUME_KEYS, ActionGate, AddressRateLimit, PendingPairings,
     RateLimit, ResumeNonces,
     HOME_SCREEN, TvLink, build_home, clamp_width, control_call, digest, forecast_range, host_header_is, is_app_name, matches, parse_active_app,
-    parse_apps, resume_answer, resume_proof, rev_of, server_origin,
+    parse_apps, parse_device_info, resume_answer, resume_proof, rev_of, server_origin,
 )
+from .core import DOMAIN
+
+IDENTITY_RETRY = 600  # Seconds before a failed serial read of a TV paired by hand is tried again.
 
 from .media import ConvertError, Media, NeedsConversion, NoRoom
 from .thumbs import Thumbs
@@ -72,6 +75,31 @@ async def ecp(hass, host, path, method="post"):
         return None, b""
 
 
+def adopt_serial(hass, entry, serial, checked, keep_flow=None):
+    """Give an entry its TV's Roku serial as unique ID, unless another entry (an ignored one too) already holds it, and
+    dismiss the discovery cards waiting for that TV: Home Assistant aborts them when an entry is created, not when an
+    existing entry's unique ID changes. A checked serial (read from the polling TV itself) is final (uid_checked); one
+    read at a saved address is provisional (uid_provisional), and a checked read takes it back from that entry. True
+    when the entry holds the serial afterwards."""
+    other = hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, serial)
+    if other is not None and other.entry_id != entry.entry_id:
+        if not (checked and other.data.get("uid_provisional")):
+            _LOGGER.info("Not linking %s to Roku serial %s: another Foyer entry already holds it", entry.title, serial)
+            return False
+        hass.config_entries.async_update_entry(other, unique_id=None, data={key: value for key, value in other.data.items()
+                                                                              if key != "uid_provisional"})
+        runtime = hass.data.get(DOMAIN)
+        if runtime is not None:
+            runtime.identity_tried.pop((other.entry_id, True), None)  # Its own TV's next poll reads it at once.
+    data = {key: value for key, value in entry.data.items() if key not in {"uid_checked", "uid_provisional"}}
+    data["uid_checked" if checked else "uid_provisional"] = True
+    hass.config_entries.async_update_entry(entry, unique_id=serial, data=data)
+    for flow in hass.config_entries.flow.async_progress_by_handler(DOMAIN, match_context={"unique_id": serial}):
+        if flow["flow_id"] != keep_flow and flow["context"].get("source") == "ssdp":
+            hass.config_entries.flow.async_abort(flow["flow_id"])
+    return True
+
+
 class Runtime:
     def __init__(self, hass):
         self.hass = hass
@@ -94,6 +122,7 @@ class Runtime:
         self.camera_limits = {}
         self.control_limits = {}
         self.links = {}
+        self.identity_tried = {}  # (entry_id, from_poll) -> when its TV's serial was last read (monotonic)
         self.pending = PendingPairings()
         self.pair_events = {}
         self.forecasts = {}
@@ -228,6 +257,34 @@ class Runtime:
         link = self.link(entry.entry_id)
         if link.remote and (link.remote, link.app_id) != (entry.data.get("tv_host"), entry.data.get("tv_app")):
             self.hass.config_entries.async_update_entry(entry, data={**entry.data, "tv_host": link.remote, "tv_app": link.app_id})
+
+    def learn_tv(self, entry, from_poll):
+        """A TV paired by hand has no unique ID, so discovery offers it again (issue 3). Read its Roku serial and give
+        the entry that ID. A poll's address is the paired TV itself, so a serial read there is final (uid_checked); one
+        read at the saved address on load stands until the next poll confirms it."""
+        if getattr(entry, "source", None) != "user" or not entry.data.get("token_hash"):
+            return
+        if getattr(entry, "unique_id", None) is not None and (not from_poll or entry.data.get("uid_checked")):
+            return
+        host = lan_host(self.link(entry.entry_id).remote if from_poll else entry.data.get("tv_host"))
+        key, now = (entry.entry_id, from_poll), time.monotonic()
+        if host is None or now - self.identity_tried.get(key, -IDENTITY_RETRY) < IDENTITY_RETRY:
+            return
+        self.identity_tried[key] = now
+        self.hass.async_create_task(self._learn_tv(entry.entry_id, host, from_poll), "foyer tv serial")
+
+    async def _learn_tv(self, entry_id, host, from_poll):
+        before = self.hass.config_entries.async_get_entry(entry_id)
+        token_hash = before.data.get("token_hash") if before is not None else None
+        status, info = await ecp(self.hass, host, "/query/device-info", "get")
+        device = parse_device_info(info.decode("utf-8", "replace")) if status == 200 else None
+        entry = self.hass.config_entries.async_get_entry(entry_id)
+        if device is None or entry is None or not token_hash or entry.data.get("token_hash") != token_hash:
+            return  # Revoked or paired again during the read: the TV that answered may not be the paired one.
+        # The entry may have changed during the read: a poll's read is never overwritten, and a load read only fills a gap.
+        if entry.data.get("uid_checked") or (not from_poll and entry.unique_id is not None):
+            return
+        adopt_serial(self.hass, entry, device["serial"], checked=from_poll)
 
     async def camera_frame(self, entity_id, width=None):
         from homeassistant.components.camera import async_get_image
@@ -473,6 +530,7 @@ class FoyerView(HomeAssistantView):
         if link.report(request.query, request.remote, request.headers.get("X-Foyer-App")):
             runtime.notify(entry.entry_id)
         runtime.remember_tv(entry)
+        runtime.learn_tv(entry, from_poll=True)
         home = runtime.home(settings, getattr(entry, "unique_id", None))
         data = {"protocol": PROTOCOL, "now": int(time.time()), "rev": rev_of(home), "poll_seconds": POLL_SECONDS,
                 "command": link.pending()}
@@ -557,8 +615,12 @@ class FoyerView(HomeAssistantView):
         for entry in runtime.entries.values():
             if entry.data.get("pair_expires", 0) > time.time() and matches(code, entry.data.get("pair_hash", "")):
                 updated = {**entry.data, "token_hash": digest(token), "pair_hash": "", "pair_expires": 0}
+                if getattr(entry, "source", None) == "user" and getattr(entry, "unique_id", None) is not None:
+                    # A new pairing may be a different TV: its first poll reads the serial again (issue 3).
+                    updated = {**{key: value for key, value in updated.items() if key != "uid_checked"}, "uid_provisional": True}
                 runtime.hass.config_entries.async_update_entry(entry, data=updated)
                 runtime.gates.pop(entry.entry_id, None)
+                runtime.identity_tried.pop((entry.entry_id, True), None)
                 return reply({"protocol": PROTOCOL, "token": token})
         flow_id = runtime.pending.claim(code, token)
         if flow_id is None:
