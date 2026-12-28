@@ -39,7 +39,9 @@ KINDS = {"light": "light", "switch": "switch", "input_boolean": "switch", "fan":
          "button": "button", "input_button": "button", "scene": "scene", "script": "script"}
 RUNNABLE = {"scene": ("scene", "turn_on"), "script": ("script", "turn_on"), "button": ("button", "press"),
             "input_button": ("input_button", "press")}
-GUARDED_CLASSES = {"garage", "gate"}
+# Covers whose opening Home Assistant itself secures: COVER_2FA in its google_assistant/trait.py.
+GUARDED_CLASSES = {"door", "garage", "gate"}
+GARAGE_CLASSES = {"garage", "gate"}  # Shown as a garage door; a door keeps the look of a cover.
 UNAVAILABLE = {"unknown", "unavailable", "", None}
 NOT_REPORTING = "Not reporting"
 ATTENTION_CLASSES = {"door", "window", "opening", "garage_door", "moisture", "problem", "smoke", "gas", "safety", "battery",
@@ -294,7 +296,7 @@ def _available(kind: str, raw) -> bool:
 
 
 def _kind(domain: str, device_class) -> str:
-    if domain == "cover" and device_class in GUARDED_CLASSES:
+    if domain == "cover" and device_class in GARAGE_CLASSES:
         return "garage"
     return KINDS.get(domain, "sensor")
 
@@ -423,7 +425,7 @@ def _severity(kind, raw, device_class, flagged) -> str:
     return "info"
 
 
-def _control(kind, raw, attrs, settings, unit):
+def _control(kind, raw, attrs, settings, unit, device_class=None):
     if not settings.get("allow_control", True) or not _available(kind, raw):
         return None
     features = int(_num(attrs.get("supported_features")) or 0)
@@ -442,13 +444,14 @@ def _control(kind, raw, attrs, settings, unit):
         speed = round(_num(attrs.get("percentage")) or 0) if raw == "on" else 0
         return {"toggle": True, "speed": speed if features & FAN_SET_SPEED else None}
     if kind in ("cover", "garage"):
-        if kind == "garage" and not guarded_ok:
-            return None
+        guarded = device_class in GUARDED_CLASSES
+        if guarded and not guarded_ok:  # Only Stop, which is never held back, so nothing offered here needs a held OK.
+            return {"open": False, "close": False, "stop": True, "position": None, "guarded": False} if features & COVER_STOP else None
         position = _num(attrs.get("current_position"))
         if position is None:
             position = 0 if raw == "closed" else 100
         return {"open": bool(features & COVER_OPEN), "close": bool(features & COVER_CLOSE), "stop": bool(features & COVER_STOP),
-                "position": round(position) if features & COVER_POSITION else None, "guarded": kind == "garage"}
+                "position": round(position) if features & COVER_POSITION else None, "guarded": guarded}
     if kind == "lock":
         return {"lock": True, "unlock": guarded_ok, "guarded": True}
     if kind == "climate":
@@ -486,7 +489,7 @@ def build_device(entity_id: str, state, settings: dict, area_id: str = "", area_
               "kind": kind, "icon": _icon(domain, kind, device_class, raw, attrs), "label": label,
               "value": _value(kind, raw, attrs, label), "on": _is_on(kind, raw),
               "severity": _severity(kind, raw, device_class, flagged),
-              "changed_at": epoch(getattr(state, "last_changed", None)), "control": _control(kind, raw, attrs, settings, unit)}
+              "changed_at": epoch(getattr(state, "last_changed", None)), "control": _control(kind, raw, attrs, settings, unit, device_class)}
     if clean_name(friendly) != device["name"]:
         device["full"] = clean_name(friendly)  # With the room, for screens that show devices from several rooms.
     return device
@@ -679,7 +682,7 @@ def control_call(home: dict, settings: dict, entity_id, action, value, confirmed
     block = device["control"]
     if block is None:
         return "not_allowed" if state is not None and _available(device["kind"], state.state) else "unavailable"
-    guarded = bool(block.get("guarded")) and action != "lock"
+    guarded = bool(block.get("guarded")) and action not in ("lock", "stop")  # Neither opens anything.
     if guarded and (settings.get("allow_guarded") is not True or confirmed is not True):
         return "not_allowed"
     data = {"entity_id": entity_id}

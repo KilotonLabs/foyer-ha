@@ -17,7 +17,7 @@
           "attention_when_on": "Also flag these helpers when ON",
           "weather": "Weather (optional)",
           "allow_control": "Allow controlling devices from the TV",
-          "allow_guarded": "Also allow unlocking and opening garage doors and gates",
+          "allow_guarded": "Also allow unlocking and moving doors, garage doors and gates",
           "library": "Media library: browse and play My media on this TV",
           "convert": "Prepare videos for TV: convert files whose video Roku can't play",
           "renderer_url": "Dashboard renderer URL (optional, for casting dashboards)",
@@ -25,7 +25,7 @@
         },
         "data_description": {
           "allow_control": "Off makes the TV read-only. Only lights, switches, fans, covers, locks, climate, media, scenes, scripts and buttons it shows can be controlled.",
-          "allow_guarded": "Each unlock or garage action still needs a confirmation on the TV.",
+          "allow_guarded": "Each of these actions still needs a confirmation on the TV; Stop does not. A door or garage needs its device class (Door, Garage or Gate) set in Home Assistant, or it opens like a blind.",
           "cameras": "Anyone in front of the TV can see these cameras.",
           "library": "Shows Home Assistant's My media (Media > My media) on the TV. Add videos, music and pictures there, or upload them in that same panel.",
           "convert": "Most files play as they are or are repackaged on the fly at little cost. For the rest (old AVI and WMV video, for example) the TV offers to convert the file. Home Assistant converts one file at a time in the background at low priority, and saves the copy in a hidden .foyer folder beside the original. On a small box that takes about as long as the video, and needs free space about the size of the file. Not recommended when your media is on the SD card."
@@ -107,7 +107,7 @@
           "attention_when_on": "Also flag these helpers when ON",
           "weather": "Weather (optional)",
           "allow_control": "Allow controlling devices from the TV",
-          "allow_guarded": "Also allow unlocking and opening garage doors and gates",
+          "allow_guarded": "Also allow unlocking and moving doors, garage doors and gates",
           "library": "Media library: browse and play My media on this TV",
           "convert": "Prepare videos for TV: convert files whose video Roku can't play",
           "renderer_url": "Dashboard renderer URL (optional, for casting dashboards)",
@@ -115,7 +115,7 @@
         },
         "data_description": {
           "allow_control": "Off makes the TV read-only. Only lights, switches, fans, covers, locks, climate, media, scenes, scripts and buttons it shows can be controlled.",
-          "allow_guarded": "Each unlock or garage action still needs a confirmation on the TV.",
+          "allow_guarded": "Each of these actions still needs a confirmation on the TV; Stop does not. A door or garage needs its device class (Door, Garage or Gate) set in Home Assistant, or it opens like a blind.",
           "cameras": "Anyone in front of the TV can see these cameras.",
           "library": "Shows Home Assistant's My media (Media > My media) on the TV. Add videos, music and pictures there, or upload them in that same panel.",
           "convert": "Most files play as they are or are repackaged on the fly at little cost. For the rest (old AVI and WMV video, for example) the TV offers to convert the file. Home Assistant converts one file at a time in the background at low priority, and saves the copy in a hidden .foyer folder beside the original. On a small box that takes about as long as the video, and needs free space about the size of the file. Not recommended when your media is on the SD card.",

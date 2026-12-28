@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.2
+
+- A cover with the device class Door is guarded like a garage door or gate: opening and closing it needs the setting that allows unlocking and a held OK on the TV.
+- Stop, where the cover has it, works on a door, garage door or gate without a held OK and with that setting off. The setting that allows control still applies.
+- The settings page and README say that a door or garage needs its device class set in Home Assistant.
+
 ## 1.3.1
 
 - A TV paired with a code typed on the TV gets its Roku serial number as its unique ID: when the TV first polls after pairing, and, for TVs paired by hand before this update, when Home Assistant loads Foyer. Discovery then knows the TV, and a waiting discovery for it is dismissed (issue 3).

@@ -130,6 +130,11 @@ class DeviceModelTests(unittest.TestCase):
             ("cover.a", state("closed", device_class="garage", supported_features=3), CONTROL, None),
             ("cover.a", state("closed", device_class="garage", supported_features=3), GUARDED,
              {"open": True, "close": True, "stop": False, "position": None, "guarded": True}),
+            ("cover.a", state("closed", device_class="door", supported_features=3), CONTROL, None),
+            ("cover.a", state("open", device_class="door", supported_features=15), CONTROL,
+             {"open": False, "close": False, "stop": True, "position": None, "guarded": False}),
+            ("cover.a", state("open", device_class="door", current_position=40, supported_features=15), GUARDED,
+             {"open": True, "close": True, "stop": True, "position": 40, "guarded": True}),
             ("lock.a", state("locked"), CONTROL, {"lock": True, "unlock": False, "guarded": True}),
             ("lock.a", state("locked"), GUARDED, {"lock": True, "unlock": True, "guarded": True}),
             ("climate.a", state("heat", temperature=72, current_temperature=70, min_temp=45, max_temp=95, target_temp_step=1,
@@ -397,6 +402,33 @@ class ControlTests(unittest.TestCase):
                          ("cover", "open_cover", {"entity_id": "cover.garage"}, True))
         self.assertEqual(self.call("cover.garage", "stop", confirmed=True, allow_guarded=True), "not_allowed")  # Not supported.
         self.assertEqual(self.call("cover.blind", "open")[3], False)
+
+    def test_every_cover_class_and_action(self):
+        """The classes are Home Assistant's own CoverDeviceClass values. Guarded ones open, close and move only when allowed
+        and confirmed; Stop needs neither; every other class, and a cover without one, is as it was."""
+        classes = ["awning", "blind", "curtain", "damper", "door", "garage", "gate", "shade", "shutter", "window", None]
+        services = {"open": "open_cover", "close": "close_cover", "stop": "stop_cover", "position": "set_cover_position"}
+        for klass in classes:
+            for registry in (False, True):  # The class on the state, or only in the entity registry.
+                attrs = {"supported_features": 15, "current_position": 50}
+                self.states["cover.x"] = state("opening", **attrs, **({} if registry or klass is None else {"device_class": klass}))
+                entry = {"entities": {"cover.x": {"device_class": klass}} if registry else {}, "areas": {}}
+                for control in (True, False):
+                    for allowed in (True, False):
+                        for confirmed in (True, False, None, "true"):
+                            for action, service in services.items():
+                                merged = {**self.settings, "entities": ["cover.x"], "allow_control": control, "allow_guarded": allowed}
+                                home = core.build_home(merged, self.states.get, entry, "°F")
+                                got = core.control_call(home, merged, "cover.x", action, 30 if action == "position" else None,
+                                                        confirmed, self.states.get)
+                                secure = klass in ("door", "garage", "gate") and action != "stop"
+                                if not control or (secure and not (allowed and confirmed is True)):
+                                    expected = "not_allowed"
+                                else:
+                                    data = {"entity_id": "cover.x", **({"position": 30} if action == "position" else {})}
+                                    expected = ("cover", service, data, secure)
+                                with self.subTest(klass=klass, registry=registry, control=control, allowed=allowed, confirmed=confirmed, action=action):
+                                    self.assertEqual(got, expected)
 
     def test_value_ranges(self):
         for args in [("light.lamp", "brightness", 101), ("light.lamp", "brightness", -1), ("light.lamp", "brightness", "50"),
