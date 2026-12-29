@@ -1,6 +1,7 @@
 """Protocol and state rules. No HA imports, network, or device mutations."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import html
@@ -891,6 +892,46 @@ def parse_active_app(xml: str) -> tuple | None:
     return apps[0][0], clip(apps[0][1] or apps[0][0], 40)
 
 
+# --- Fire TV. DIAL does there what ECP does on Roku: the TV answers a search on the network, says whether an app is
+# installed, and opens it with a short text. Replies are LAN input, parsed like the Roku ones. ---
+
+ROKU, FIRE_TV = "roku", "firetv"
+DIAL_ST = "urn:dial-multiscreen-org:service:dial:1"
+DIAL_APP = "com.kilotonlabs.Foyer"  # The <dialid> in the Fire TV app's whisperplay.xml.
+UDN_RE = re.compile(r"^uuid:([0-9A-Fa-f][0-9A-Fa-f-]{7,63})$")
+DIAL_GROUP = ("239.255.255.250", 1900)
+DIAL_SEARCH = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\n"
+               f"ST: {DIAL_ST}\r\n\r\n").encode()
+
+
+def dial_location(data: bytes, sender: str) -> str | None:
+    """Where the device that answered a DIAL search describes itself. Only an address on that same device counts."""
+    lines = data[:4096].decode("utf-8", "replace").split("\r\n")
+    if not lines[0].startswith("HTTP/1.1 200"):
+        return None
+    headers = {name.strip().upper(): value.strip() for name, colon, value in (line.partition(":") for line in lines[1:]) if colon}
+    location = headers.get("LOCATION", "")
+    try:
+        parts = urlsplit(location)
+        same = parts.scheme == "http" and parts.hostname == sender
+    except ValueError:
+        return None
+    return location if same and headers.get("ST") == DIAL_ST and len(location) <= 200 else None
+
+
+def tv_platform(value) -> str:
+    """What the TV says it is. The Roku app sends nothing."""
+    return FIRE_TV if value == FIRE_TV else ROKU
+
+
+def parse_dial_device(xml: str) -> dict | None:
+    """A Fire TV's stable id and name. Other makers' DIAL devices (Roku and smart TVs answer too) are not Fire TVs."""
+    udn = UDN_RE.fullmatch(_tag(xml, "UDN"))
+    if udn is None or _tag(xml, "manufacturer").casefold() != "amazon":
+        return None
+    return {"serial": f"{FIRE_TV}-{udn.group(1).lower()}", "name": clip(_tag(xml, "friendlyName") or "Fire TV", 40)}
+
+
 # --- Library: the TV browses Home Assistant's own media ("My media") and asks to play an item. ---
 
 LIBRARY_ROOT = "media-source://media_source"
@@ -1062,6 +1103,8 @@ class TvLink:
         self.last_seen: float | None = None
         self.remote: str | None = None
         self.app_id: str | None = None
+        self.platform = ROKU
+        self.bell = asyncio.Event()  # Rung by send(): a status poll that is being held answers at once.
         self.wake = "unknown"
         self.listeners: set = set()
         self.returns: OrderedDict[str, tuple] = OrderedDict()  # command id: (app id, app name) it took the screen from
@@ -1078,6 +1121,18 @@ class TvLink:
         self.command = command
         self.command_at = time.monotonic() if now is None else now
         self.next_view = view_of(command)
+        self.bell.set()
+
+    async def wait_command(self, seconds: float) -> None:
+        """Hold a status poll until a command is queued, at most `seconds`."""
+        if self.command is not None:
+            return
+        self.bell.clear()
+        try:
+            async with asyncio.timeout(seconds):
+                await self.bell.wait()
+        except TimeoutError:
+            pass
 
     def cancel(self) -> None:
         """Drop a queued command the TV has not collected."""
@@ -1130,13 +1185,14 @@ class TvLink:
         elif command["kind"] == "stop":
             self.view = None
 
-    def report(self, query, remote: str | None, app_id: str | None, now: float | None = None) -> bool:
+    def report(self, query, remote: str | None, app_id: str | None, now: float | None = None, platform=None) -> bool:
         """Record a status poll. Returns True when the TV's visible state changed."""
+        self.platform = tv_platform(platform)
         now = time.monotonic() if now is None else now
         before = (self.online(now), self.state, self.announcing, self.position, self.duration)
         self.last_seen = now
         self.remote = remote or self.remote
-        if isinstance(app_id, str) and APP_ID_RE.fullmatch(app_id):
+        if isinstance(app_id, str) and (app_id == DIAL_APP or APP_ID_RE.fullmatch(app_id)):  # the Fire TV id has dots
             self.app_id = app_id
         # The TV repeats its last ack in every poll; each command is committed once.
         ack = query.get("ack")

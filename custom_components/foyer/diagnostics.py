@@ -28,7 +28,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
     tv = None
     if link is not None:
         caps = link.caps
-        tv = {"online": link.online(), "state": link.state, "wake": link.wake, "app_id": link.app_id,
+        tv = {"online": link.online(), "state": link.state, "wake": link.wake, "app_id": link.app_id, "platform": link.platform,
               "seconds_since_seen": None if link.last_seen is None else round(time.monotonic() - link.last_seen),
               "caps": None if caps is None else {"video": sorted(caps["video"]), "audio": sorted(caps["audio"]), "uhd": caps["uhd"]},
               "command_waiting": link.command is not None, "announcing": link.announcing,

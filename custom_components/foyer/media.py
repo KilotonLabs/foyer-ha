@@ -80,7 +80,7 @@ class NeedsConversion(HomeAssistantError):
     """The file's video cannot play on the TV; only a converted copy will."""
 
     def __init__(self, media_id: str, path: str, summary: dict):
-        super().__init__("Roku can't play this file's video. Open it in Foyer on the TV to convert it.")
+        super().__init__("This TV can't play this file's video. Open it in Foyer on the TV to convert it.")
         self.media_id, self.path, self.summary = media_id, path, summary
 
 
@@ -631,7 +631,7 @@ class Media:
         began = time.monotonic()
         name = job["title"]
         waiting = f" {len(self.queue)} more waiting." if self.queue else ""
-        self._notify(f"Converting **{name}** so Roku can play it.{waiting}")
+        self._notify(f"Converting **{name}** so the TV can play it.{waiting}")
         try:
             process = await asyncio.create_subprocess_exec(
                 *_nice(), binary, "-y", *convert_args(job["path"], job["summary"], job["caps"], str(part)),
@@ -654,7 +654,7 @@ class Media:
                 if job["percent"] >= shown + 10:
                     shown = job["percent"] - job["percent"] % 10
                     waiting = f" {len(self.queue)} more waiting." if self.queue else ""
-                    self._notify(f"Converting **{name}** so Roku can play it: {job['percent']}%.{waiting}")
+                    self._notify(f"Converting **{name}** so the TV can play it: {job['percent']}%.{waiting}")
         code = await process.wait()
         message = await errors
         if code == 0:

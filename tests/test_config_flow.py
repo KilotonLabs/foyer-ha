@@ -63,7 +63,9 @@ def new_flow():
 
 class ConfigFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_first_form_shows_the_whole_home(self):
-        form = await new_flow().async_step_user()
+        flow = new_flow()
+        flow._fire_tvs = {}  # The search for Fire TVs is tested in tests_ha.
+        form = await flow.async_step_user()
         defaults = {str(key): key.default() for key in form["data_schema"].schema if callable(getattr(key, "default", None))}
         self.assertEqual((defaults["title"], defaults["areas"], defaults["cameras"]), ("Home", ["kitchen", "den"], ["camera.a", "camera.b"]))
         self.assertEqual((defaults["allow_control"], defaults["allow_guarded"]), (True, False))

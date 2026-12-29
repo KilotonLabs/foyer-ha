@@ -7,8 +7,9 @@ import ipaddress
 import json
 import logging
 import secrets
+import socket
 import time
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from aiohttp import ClientError, ClientTimeout, web
 from yarl import URL
@@ -18,6 +19,7 @@ from .core import (
     MOTION_CLASSES, LIBRARY_LIMIT, library_id, library_item, restream_sources, short_title,
     COMMAND_ID_RE, HA_MASTER_RE, POLL_SECONDS, PROTOCOL, RESUME_KEY_RE, RESUME_NONCE_RE, SHARED_RESUME_KEYS, ActionGate, AddressRateLimit, PendingPairings,
     RateLimit, ResumeNonces,
+    DIAL_APP, DIAL_GROUP, DIAL_SEARCH, FIRE_TV, dial_location, parse_dial_device, tv_platform,
     HOME_SCREEN, TvLink, build_home, clamp_width, control_call, digest, forecast_range, host_header_is, is_app_name, matches, parse_active_app,
     parse_apps, parse_device_info, resume_answer, resume_proof, rev_of, server_origin,
 )
@@ -47,7 +49,8 @@ def lan_host(value, loopback=True):
         address = ipaddress.ip_address(value or "")
     except ValueError:
         return None
-    if not (address.is_private or address.is_loopback) or address.is_link_local or (address.is_loopback and not loopback):
+    if (not (address.is_private or address.is_loopback) or address.is_link_local or address.is_unspecified
+            or (address.is_loopback and not loopback)):
         return None
     return f"[{address}]" if address.version == 6 else str(address)
 
@@ -75,16 +78,127 @@ async def ecp(hass, host, path, method="post"):
         return None, b""
 
 
+async def lan_request(hass, method, url, data=None):
+    """(status, headers, body) of a request to a TV, or (None, {}, b"") when it did not answer."""
+    from homeassistant.helpers.aiohttp_client import async_get_clientsession
+    try:
+        async with asyncio.timeout(4):
+            headers = {"Content-Type": "text/plain; charset=utf-8"} if data is not None else None
+            async with async_get_clientsession(hass).request(method, url, data=data, headers=headers, allow_redirects=False) as response:
+                return response.status, response.headers, await read_capped(response, MAX_ECP_REPLY)
+    except (ClientError, OSError, TimeoutError, ValueError) as err:
+        _LOGGER.debug("Fire TV request failed: %s", type(err).__name__)
+        return None, {}, b""
+
+
+async def read_fire_tv(hass, location):
+    """The Fire TV that described itself at `location`: serial, name, host and the address of Foyer on it. None when it
+    is no Fire TV. Its app address must be on the same TV: nothing on the network can point Home Assistant elsewhere."""
+    try:
+        host = lan_host(urlsplit(location or "").hostname, loopback=False)
+    except ValueError:  # "http://[" is no address.
+        return None
+    if host is None:
+        return None
+    status, headers, data = await lan_request(hass, "GET", location)
+    device = parse_dial_device(data.decode("utf-8", "replace")) if status == 200 else None
+    try:
+        apps = URL(headers.get("Application-URL", ""))
+        same = apps.scheme == "http" and lan_host(apps.host, loopback=False) == host and not apps.user and not apps.query_string
+    except ValueError:
+        same = False
+    if device is None or not same:
+        return None
+    return {**device, "host": host, "url": str(apps).rstrip("/") + "/" + DIAL_APP}
+
+
+class DialAnswers(asyncio.DatagramProtocol):
+    def __init__(self, host):
+        self.host, self.found, self.done = host, {}, asyncio.Event()
+
+    def datagram_received(self, data, addr):
+        host = lan_host(addr[0], loopback=False)
+        location = dial_location(data, addr[0]) if host else None
+        if location and len(self.found) < 32:
+            self.found[host] = location
+            if host == self.host:
+                self.done.set()
+
+
+async def search_dial(hass, host=None, seconds=2.5):
+    """{host: address of its description} of the DIAL devices on this network; ends as soon as `host` has answered.
+    A Fire TV answers only a search for exactly this service. Home Assistant's own search asks for every device at once,
+    which a Fire TV leaves unanswered, so Foyer asks for itself."""
+    from homeassistant.components import network
+    answers, transports = DialAnswers(host), []
+    try:
+        for source in await network.async_get_enabled_source_ips(hass):
+            if source.version != 4 or source.is_loopback:
+                continue
+            sock = None
+            try:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                sock.setblocking(False)
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, source.packed)
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+                sock.bind((str(source), 0))
+                transport, _ = await hass.loop.create_datagram_endpoint(lambda: answers, sock=sock)
+            except OSError as err:
+                if sock is not None:
+                    sock.close()
+                _LOGGER.debug("No Fire TV search from %s: %s", source, err)
+                continue
+            transports.append(transport)
+        for wait in (0.5, seconds - 0.5) if transports else ():  # Asked twice: a datagram can get lost.
+            for transport in transports:
+                transport.sendto(DIAL_SEARCH, DIAL_GROUP)
+            try:
+                async with asyncio.timeout(wait):
+                    await answers.done.wait()
+                break
+            except TimeoutError:
+                pass
+    finally:
+        for transport in transports:
+            transport.close()
+    return dict(answers.found)
+
+
+async def fire_tvs(hass, answers=None):
+    """Every Fire TV on this network that answers now."""
+    answers = await search_dial(hass) if answers is None else answers
+    return [tv for tv in await asyncio.gather(*(read_fire_tv(hass, location) for location in answers.values())) if tv]
+
+
+async def find_fire_tv(hass, host, serial=None):
+    """The Fire TV at `host`. With its serial, also when the router has given it another address since, and never
+    another TV that has that address now. Its ports change, so they are never saved."""
+    answers = await search_dial(hass, host)
+    there = await read_fire_tv(hass, answers.pop(host)) if host in answers else None
+    if serial is None or (there and there["serial"] == serial):
+        return there
+    if there:  # The search ended when this address answered: ask again for the others.
+        answers = await search_dial(hass)
+        answers.pop(host, None)
+    return next((tv for tv in await fire_tvs(hass, answers) if tv["serial"] == serial), None)
+
+
+async def open_fire_tv(hass, found, query):
+    """Open Foyer on a Fire TV, or hand the open app a new text: "ok", "not_installed", "blocked", "error" or "unreachable"."""
+    status, _, _ = await lan_request(hass, "POST", found["url"], urlencode(query))
+    return "unreachable" if status is None else {200: "ok", 201: "ok", 403: "blocked", 404: "not_installed"}.get(status, "error")
+
+
 def adopt_serial(hass, entry, serial, checked, keep_flow=None):
-    """Give an entry its TV's Roku serial as unique ID, unless another entry (an ignored one too) already holds it, and
-    dismiss the discovery cards waiting for that TV: Home Assistant aborts them when an entry is created, not when an
-    existing entry's unique ID changes. A checked serial (read from the polling TV itself) is final (uid_checked); one
-    read at a saved address is provisional (uid_provisional), and a checked read takes it back from that entry. True
-    when the entry holds the serial afterwards."""
+    """Give an entry its TV's serial (a Fire TV's id counts as one) as unique ID, unless another entry (an ignored one
+    too) already holds it, and dismiss the discovery cards waiting for that TV: Home Assistant aborts them when an entry
+    is created, not when an existing entry's unique ID changes. A checked serial (read from the polling TV itself) is
+    final (uid_checked); one read at a saved address is provisional (uid_provisional), and a checked read takes it back
+    from that entry. True when the entry holds the serial afterwards."""
     other = hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, serial)
     if other is not None and other.entry_id != entry.entry_id:
         if not (checked and other.data.get("uid_provisional")):
-            _LOGGER.info("Not linking %s to Roku serial %s: another Foyer entry already holds it", entry.title, serial)
+            _LOGGER.info("Not linking %s to TV serial %s: another Foyer entry already holds it", entry.title, serial)
             return False
         hass.config_entries.async_update_entry(other, unique_id=None, data={key: value for key, value in other.data.items()
                                                                               if key != "uid_provisional"})
@@ -196,6 +310,9 @@ class Runtime:
         if host is None:
             return
         sent = time.monotonic()
+        if link.platform == FIRE_TV:
+            await self._wake_fire_tv(entry_id, link, host, sent, launch)
+            return
         # A polling TV is already in the foreground: deliver an input event, never relaunch.
         if link.online():
             link.wake = await self._ecp(host, "/input?contentId=cast&mediaType=special")
@@ -216,6 +333,31 @@ class Runtime:
                 _LOGGER.warning("Foyer is no longer installed as app %s on the TV; pair the TV again", link.app_id)
         self.notify(entry_id)
 
+    async def _wake_fire_tv(self, entry_id, link, host, sent, launch):
+        """The open app holds its status poll, so a command reaches it with no nudge. Only a closed app is opened."""
+        if link.online():
+            link.wake = "ok"
+            await asyncio.sleep(WAKE_GRACE)
+            if (link.last_seen or 0) >= sent or link.command is None or not launch:
+                self.notify(entry_id)
+                return
+        elif not launch:
+            return
+        entry = self.entries.get(entry_id)
+        token_hash = entry.data.get("token_hash") if entry is not None else None
+        # A provisional id may still be the one of the TV this entry was paired with before: the saved address counts then.
+        serial = None if entry is None or entry.data.get("uid_provisional") else entry.unique_id
+        found = await find_fire_tv(self.hass, host, serial if (serial or "").startswith(FIRE_TV) else None)
+        if entry is not None and self.paired(entry_id) and entry.data.get("token_hash") == token_hash:  # Not revoked or paired again meanwhile.
+            if found and found["host"] != host:  # The next cast looks there first.
+                link.remote = found["host"].strip("[]")
+                self.hass.config_entries.async_update_entry(entry, data={**entry.data, "tv_host": link.remote})
+            link.wake = "unreachable" if found is None else await open_fire_tv(
+                self.hass, found, {"contentId": "cast", "mediaType": "special"})
+            if link.wake == "not_installed":
+                _LOGGER.warning("Foyer is no longer installed on the Fire TV; install it again")
+        self.notify(entry_id)
+
     async def _installed_name(self, host, app_id):
         """True when Foyer is the app installed as app_id, False when another app or none is, None when unknown."""
         status, data = await ecp(self.hass, host, "/query/apps", "get")
@@ -232,7 +374,7 @@ class Runtime:
     async def active_app(self, entry_id):
         """(id, name) of another app in front on the TV, to hand the screen back to later; None otherwise."""
         host = self.host(entry_id)
-        if host is None:
+        if host is None or self.link(entry_id).platform == FIRE_TV:  # On a Fire TV closing Foyer shows that app again.
             return None
         status, data = await ecp(self.hass, host, "/query/active-app", "get")
         app = parse_active_app(data.decode("utf-8", "replace")) if status == 200 else None
@@ -255,14 +397,19 @@ class Runtime:
     def remember_tv(self, entry):
         """Keep the TV's address across HA restarts so a cast can launch a closed app."""
         link = self.link(entry.entry_id)
-        if link.remote and (link.remote, link.app_id) != (entry.data.get("tv_host"), entry.data.get("tv_app")):
-            self.hass.config_entries.async_update_entry(entry, data={**entry.data, "tv_host": link.remote, "tv_app": link.app_id})
+        now = (link.remote, link.app_id, link.platform)
+        if link.remote and now != (entry.data.get("tv_host"), entry.data.get("tv_app"), tv_platform(entry.data.get("tv_platform"))):
+            data = {**entry.data, "tv_host": link.remote, "tv_app": link.app_id, "tv_platform": link.platform}
+            if link.platform == FIRE_TV:  # A Roku this Fire TV replaced must not take the entry back with its resume key.
+                data = {key: value for key, value in data.items() if key not in ("resume_key", "tv_server")}
+            self.hass.config_entries.async_update_entry(entry, data=data)
 
     def learn_tv(self, entry, from_poll):
         """A TV paired by hand has no unique ID, so discovery offers it again (issue 3). Read its Roku serial and give
         the entry that ID. A poll's address is the paired TV itself, so a serial read there is final (uid_checked); one
         read at the saved address on load stands until the next poll confirms it."""
-        if getattr(entry, "source", None) != "user" or not entry.data.get("token_hash"):
+        fire_tv = FIRE_TV in (self.link(entry.entry_id).platform, (getattr(entry, "unique_id", None) or "")[:len(FIRE_TV)])
+        if (getattr(entry, "source", None) != "user" and not fire_tv) or not entry.data.get("token_hash"):
             return
         if getattr(entry, "unique_id", None) is not None and (not from_poll or entry.data.get("uid_checked")):
             return
@@ -276,8 +423,11 @@ class Runtime:
     async def _learn_tv(self, entry_id, host, from_poll):
         before = self.hass.config_entries.async_get_entry(entry_id)
         token_hash = before.data.get("token_hash") if before is not None else None
-        status, info = await ecp(self.hass, host, "/query/device-info", "get")
-        device = parse_device_info(info.decode("utf-8", "replace")) if status == 200 else None
+        if self.link(entry_id).platform == FIRE_TV:
+            device = await find_fire_tv(self.hass, host)
+        else:
+            status, info = await ecp(self.hass, host, "/query/device-info", "get")
+            device = parse_device_info(info.decode("utf-8", "replace")) if status == 200 else None
         entry = self.hass.config_entries.async_get_entry(entry_id)
         if device is None or entry is None or not token_hash or entry.data.get("token_hash") != token_hash:
             return  # Revoked or paired again during the read: the TV that answered may not be the paired one.
@@ -336,6 +486,8 @@ class Runtime:
         entry, link = self.entries.get(entry_id), self.links.get(entry_id)
         key = entry.data.get("resume_key") if entry is not None else None
         if link is None or not isinstance(key, str) or not RESUME_KEY_RE.fullmatch(key) or link.online() or not link.app_id:
+            return
+        if link.platform == FIRE_TV:  # Resume is asked for on Roku's port.
             return
         now = time.monotonic()
         if now - self.resume_pushed.get(entry_id, -RESUME_PUSH_GAP) < RESUME_PUSH_GAP:
@@ -527,10 +679,20 @@ class FoyerView(HomeAssistantView):
             return await self.camera(request, entry, settings)
         if not runtime.allow(entry):
             return error("rate_limited", 429)
-        if link.report(request.query, request.remote, request.headers.get("X-Foyer-App")):
+        if link.report(request.query, request.remote, request.headers.get("X-Foyer-App"),
+                       platform=request.headers.get("X-Foyer-Platform")):
             runtime.notify(entry.entry_id)
         runtime.remember_tv(entry)
         runtime.learn_tv(entry, from_poll=True)
+        if request.query.get("wait") == "1":  # The TV asks to be told at once; its next poll would come this late anyway.
+            token_hash = entry.data.get("token_hash")
+            await link.wait_command(POLL_SECONDS)
+            entry = runtime.entries.get(entry.entry_id)
+            if entry is None:
+                return error("reloading", 503)  # Foyer's reload: the TV keeps its pairing. Removed or turned off: its next poll says so.
+            if entry.data.get("token_hash") != token_hash:
+                return error("pairing_required", 401)
+            settings, link = entry.options or entry.data["settings"], runtime.link(entry.entry_id)
         home = runtime.home(settings, getattr(entry, "unique_id", None))
         data = {"protocol": PROTOCOL, "now": int(time.time()), "rev": rev_of(home), "poll_seconds": POLL_SECONDS,
                 "command": link.pending()}
@@ -615,7 +777,8 @@ class FoyerView(HomeAssistantView):
         for entry in runtime.entries.values():
             if entry.data.get("pair_expires", 0) > time.time() and matches(code, entry.data.get("pair_hash", "")):
                 updated = {**entry.data, "token_hash": digest(token), "pair_hash": "", "pair_expires": 0}
-                if getattr(entry, "source", None) == "user" and getattr(entry, "unique_id", None) is not None:
+                uid = getattr(entry, "unique_id", None)
+                if uid is not None and (getattr(entry, "source", None) == "user" or uid.startswith(FIRE_TV)):
                     # A new pairing may be a different TV: its first poll reads the serial again (issue 3).
                     updated = {**{key: value for key, value in updated.items() if key != "uid_checked"}, "uid_provisional": True}
                 runtime.hass.config_entries.async_update_entry(entry, data=updated)

@@ -19,7 +19,7 @@
           "allow_control": "Allow controlling devices from the TV",
           "allow_guarded": "Also allow unlocking and moving doors, garage doors and gates",
           "library": "Media library: browse and play My media on this TV",
-          "convert": "Prepare videos for TV: convert files whose video Roku can't play",
+          "convert": "Prepare videos for TV: convert files whose video the TV can't play",
           "renderer_url": "Dashboard renderer URL (optional, for casting dashboards)",
           "renderer_secret": "Dashboard renderer secret (required with a renderer)"
         },
@@ -33,11 +33,18 @@
       },
       "pair": {
         "title": "Pair your TV",
-        "description": "Your code is **{code}**. Write it down, then click Submit to activate it. Within 10 minutes, enter your Home Assistant server address and this code in the Roku app. Each entry pairs one TV. Generating a new code does not revoke the existing TV until the new pairing succeeds."
+        "description": "Your code is **{code}**. Write it down, then click Submit to activate it. Within 10 minutes, enter your Home Assistant server address and this code in the Foyer app on the TV. Each entry pairs one TV. Generating a new code does not revoke the existing TV until the new pairing succeeds."
+      },
+      "fire_tv": {
+        "title": "Which TV?",
+        "description": "Foyer is installed on the Fire TVs in this list. Home Assistant can open the app on the one you choose and pair it, with no code to type.",
+        "data": {
+          "tv": "TV"
+        }
       },
       "discovery_confirm": {
         "title": "Set up Foyer on {name}?",
-        "description": "Foyer is installed on the Roku TV **{name}**. Next, choose what it shows. Home Assistant then opens the app on the TV to pair it, with no code to type."
+        "description": "Foyer is installed on **{name}**. Next, choose what it shows. Home Assistant then opens the app on the TV to pair it, with no code to type."
       },
       "link": {
         "title": "Open Foyer on {name}",
@@ -69,14 +76,15 @@
       "nothing_selected": "Select at least one area, entity or camera.",
       "invalid_renderer": "Enter the renderer address shown in its log, such as http://192.168.1.20:8099, and the same secret (16 to 128 characters) configured in the renderer.",
       "launch_failed": "Could not open Foyer on the TV. On the TV, allow Settings > System > Advanced system settings > Control by mobile apps > Network access, then submit to try again.",
+      "launch_failed_fire_tv": "Could not open Foyer on the Fire TV. Check that the TV is on and Foyer is installed, then submit to try again.",
       "no_url": "Home Assistant has no local network URL. Set one in Settings > System > Network, then submit to try again."
     },
     "abort": {
       "already_configured": "This TV is already set up.",
       "already_in_progress": "This TV is already being set up.",
-      "app_not_installed": "Install the Foyer app on this Roku TV first.",
-      "cannot_connect": "Could not reach the Roku TV on the local network.",
-      "pair_timeout": "The TV did not pair within 10 minutes. Set it up again from the discovered device.",
+      "app_not_installed": "Install the Foyer app on this TV first.",
+      "cannot_connect": "Could not reach the TV on the local network.",
+      "pair_timeout": "The TV did not pair within 10 minutes. Set it up again.",
       "invalid_discovery": "The Foyer Renderer app sent an address or secret Foyer can't use. Restart the app and check its log.",
       "no_tvs": "Pair a TV with Foyer first. The Foyer Renderer app is offered again when Home Assistant restarts.",
       "renderer_already_linked": "Every paired TV already uses this Foyer Renderer app.",
@@ -109,7 +117,7 @@
           "allow_control": "Allow controlling devices from the TV",
           "allow_guarded": "Also allow unlocking and moving doors, garage doors and gates",
           "library": "Media library: browse and play My media on this TV",
-          "convert": "Prepare videos for TV: convert files whose video Roku can't play",
+          "convert": "Prepare videos for TV: convert files whose video the TV can't play",
           "renderer_url": "Dashboard renderer URL (optional, for casting dashboards)",
           "renderer_secret": "Dashboard renderer secret (required with a renderer)"
         },
@@ -125,7 +133,7 @@
       },
       "pair": {
         "title": "Pair your TV",
-        "description": "Your code is **{code}**. Write it down, then click Submit to activate it. Within 10 minutes, enter your Home Assistant server address and this code in the Roku app. Each entry pairs one TV. Generating a new code does not revoke the existing TV until the new pairing succeeds."
+        "description": "Your code is **{code}**. Write it down, then click Submit to activate it. Within 10 minutes, enter your Home Assistant server address and this code in the Foyer app on the TV. Each entry pairs one TV. Generating a new code does not revoke the existing TV until the new pairing succeeds."
       },
       "revoke": {
         "title": "Revoke this TV?",
@@ -151,6 +159,13 @@
       "invalid_renderer": "Enter the renderer address shown in its log, such as http://192.168.1.20:8099, and the same secret (16 to 128 characters) configured in the renderer.",
       "launch_failed": "Could not open Foyer on the TV. On the TV, allow Settings > System > Advanced system settings > Control by mobile apps > Network access, then submit to try again.",
       "no_url": "Home Assistant has no local network URL. Set one in Settings > System > Network, then submit to try again."
+    }
+  },
+  "selector": {
+    "fire_tv": {
+      "options": {
+        "other": "Another TV, with a code"
+      }
     }
   },
   "services": {

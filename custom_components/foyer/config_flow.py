@@ -13,8 +13,8 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector
 
 from .core import (
-    DOMAIN, LIMITS, PAIR_TTL, RENDERER_RE, SUPPORTED, activate_pairing, find_app, new_match, new_pairing, parse_apps, parse_device_info,
-    validate_settings,
+    DIAL_APP, DIAL_ST, DOMAIN, FIRE_TV, LIMITS, PAIR_TTL, ROKU, RENDERER_RE, SUPPORTED, activate_pairing, find_app, new_match, new_pairing, parse_apps, parse_device_info,
+    tv_platform, validate_settings,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -75,9 +75,14 @@ class FoyerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 2
     _discovered = None
     _link_task = None
+    _fire_tvs = None
 
     async def async_step_user(self, user_input=None):
         errors = {}
+        if user_input is None and self._discovered is None and self._fire_tvs is None:
+            self._fire_tvs = await self._new_fire_tvs()
+            if self._fire_tvs:
+                return await self.async_step_fire_tv()
         if user_input is not None:
             try:
                 self._settings = clean_settings(user_input)
@@ -99,8 +104,45 @@ class FoyerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(step_id="pair", data_schema=vol.Schema({}),
                                     description_placeholders={"code": self._code})
 
+    async def _new_fire_tvs(self):
+        """{serial: TV} of the Fire TVs on this network that have the app and are not set up yet. Whatever goes wrong here,
+        the owner still gets the form: it adds a Roku too."""
+        from .api import fire_tvs, lan_request
+        try:
+            known = {entry.unique_id for entry in self._async_current_entries(include_ignore=False)}
+            tvs = [tv for tv in await fire_tvs(self.hass) if tv["serial"] not in known]
+            replies = await asyncio.gather(*(lan_request(self.hass, "GET", tv["url"]) for tv in tvs))
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("The search for Fire TVs failed; a TV can still be paired with a code")
+            return {}
+        there = [tv for tv, reply in zip(tvs, replies) if reply[0] == 200]
+        ids = [tv["serial"] for tv in there]
+        # One id at two addresses: one of the two only says it is that TV. Both are shown, with their addresses.
+        return {tv["serial"] if ids.count(tv["serial"]) == 1 else f'{tv["serial"]} {tv["host"]}': tv for tv in there}
+
+    async def async_step_fire_tv(self, user_input=None):
+        """Home Assistant does not find a Fire TV by itself, so adding Foyer by hand looks for one first."""
+        if user_input is not None:
+            tv = self._fire_tvs.get(user_input["tv"])
+            if tv is None:
+                return await self.async_step_user()
+            return await self._found(tv, tv["host"].strip("[]"), tv["host"], DIAL_APP, FIRE_TV, chosen=True)
+        names, ids = ([tv[key] for tv in self._fire_tvs.values()] for key in ("name", "serial"))
+        options = [selector.SelectOptionDict(value=serial, label=tv["name"] if names.count(tv["name"]) == ids.count(tv["serial"]) == 1 else f'{tv["name"]} ({tv["host"]})')
+                   for serial, tv in self._fire_tvs.items()]
+        options.append(selector.SelectOptionDict(value="other", label="other"))  # Its text is in strings.json.
+        return self.async_show_form(step_id="fire_tv", data_schema=vol.Schema({
+            vol.Required("tv", default=options[0]["value"]): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=options, mode=selector.SelectSelectorMode.LIST, translation_key="fire_tv"))}))
+
     async def async_step_ssdp(self, discovery_info):
-        from .api import adopt_serial, ecp, lan_host
+        from .api import ecp, lan_host, lan_request, read_fire_tv
+        if discovery_info.ssdp_st == DIAL_ST:
+            found = await read_fire_tv(self.hass, discovery_info.ssdp_location)
+            status, _, _ = await lan_request(self.hass, "GET", found["url"]) if found else (None, None, None)
+            if status not in (200, 404):  # 404 is a Fire TV without the app.
+                return self.async_abort(reason="cannot_connect")
+            return await self._found(found, found["host"].strip("[]"), found["host"], DIAL_APP if status == 200 else None, FIRE_TV)
         raw_host = urlsplit(discovery_info.ssdp_location or "").hostname
         host = lan_host(raw_host, loopback=False)
         if host is None:
@@ -110,7 +152,12 @@ class FoyerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         device = parse_device_info(info.decode("utf-8", "replace")) if info_status == 200 else None
         if device is None or apps_status != 200:
             return self.async_abort(reason="cannot_connect")
-        await self.async_set_unique_id(device["serial"])
+        return await self._found(device, raw_host, host, find_app(parse_apps(apps.decode("utf-8", "replace"))), ROKU)
+
+    async def _found(self, device, raw_host, host, app_id, platform, chosen=False):
+        """A TV that answered discovery: offer it once, whether or not it was paired by hand before."""
+        from .api import adopt_serial, lan_host
+        await self.async_set_unique_id(device["serial"], raise_on_progress=not chosen)
         # A known TV that moved to a new address: keep the address current so casts can still wake it. A revoked TV
         # (no token) is not given its address back, nor is a TV paired by hand whose serial was read only at a saved
         # address (uid_provisional): that address may now belong to another Roku.
@@ -119,16 +166,15 @@ class FoyerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._abort_if_unique_id_configured(updates={"tv_host": raw_host} if trusted else None)
         # A TV paired by hand whose serial is not known yet: its entry saved this address when the TV last polled.
         for entry in self._async_current_entries(include_ignore=False):
-            if (entry.unique_id is None and entry.data.get("token_hash")
+            if (entry.unique_id is None and entry.data.get("token_hash") and tv_platform(entry.data.get("tv_platform")) == platform
                     and lan_host(entry.data.get("tv_host"), loopback=False) == host):
                 adopt_serial(self.hass, entry, device["serial"], checked=False, keep_flow=self.flow_id)
                 return self.async_abort(reason="already_configured")
-        app_id = find_app(parse_apps(apps.decode("utf-8", "replace")))
         if app_id is None:
             return self.async_abort(reason="app_not_installed")
-        self._discovered = {"host": host, "app": app_id, "name": device["name"]}
+        self._discovered = {"host": host, "app": app_id, "name": device["name"], "platform": platform}
         self.context["title_placeholders"] = {"name": device["name"]}
-        return await self.async_step_discovery_confirm()
+        return await (self.async_step_user() if chosen else self.async_step_discovery_confirm())
 
     async def async_step_discovery_confirm(self, user_input=None):
         if user_input is not None:
@@ -174,7 +220,7 @@ class FoyerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Open the app on the TV with a one-time code; the TV pairs by itself once its owner confirms the number."""
         from homeassistant.helpers.network import NoURLAvailableError, get_url
         from homeassistant.setup import async_setup_component
-        from .api import ecp
+        from .api import ecp, find_fire_tv, open_fire_tv
         try:
             server = get_url(self.hass, allow_external=False, allow_cloud=False, prefer_external=False)
         except NoURLAvailableError:
@@ -185,8 +231,16 @@ class FoyerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         runtime = self.hass.data[DOMAIN]
         code, self._match = new_pairing()[0], new_match()
         runtime.pending.add(self.flow_id, code)
-        query = urlencode({"contentId": "pair", "mediaType": "special", "server": server, "code": code, "match": self._match})
-        status, _ = await ecp(self.hass, self._discovered["host"], f"/launch/{self._discovered['app']}?{query}")
+        query = {"contentId": "pair", "mediaType": "special", "server": server, "code": code, "match": self._match}
+        if self._discovered["platform"] == FIRE_TV:
+            tv = await find_fire_tv(self.hass, self._discovered["host"], self.unique_id)
+            result = await open_fire_tv(self.hass, tv, query) if tv else "unreachable"
+            if result != "ok":
+                runtime.pending.discard(self.flow_id)
+                _LOGGER.warning("Could not open Foyer on %s: %s", self._discovered["name"], result)
+                return "launch_failed_fire_tv"
+            return None
+        status, _ = await ecp(self.hass, self._discovered["host"], f"/launch/{self._discovered['app']}?{urlencode(query)}")
         if status not in (200, 204):
             runtime.pending.discard(self.flow_id)
             _LOGGER.warning("Could not open Foyer on %s: the TV answered %s", self._discovered["name"], status or "nothing")
@@ -221,7 +275,7 @@ class FoyerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         found = self._discovered
         return self.async_create_entry(title=found["name"], data={
             "settings": self._settings, "token_hash": self._token_hash, "pair_hash": "", "pair_expires": 0,
-            "tv_host": found["host"], "tv_app": found["app"]})
+            "tv_host": found["host"].strip("[]"), "tv_app": found["app"], "tv_platform": found["platform"]})
 
     async def async_step_pair_timeout(self, user_input=None):
         return self.async_abort(reason="pair_timeout")
@@ -271,7 +325,7 @@ class FoyerOptionsFlow(config_entries.OptionsFlow):
         if user_input is not None:
             # The TV's address goes too, so nothing can launch the app on a TV that no longer has access.
             data = {key: value for key, value in self.config_entry.data.items()
-                    if key not in {"tv_host", "tv_app", "resume_key", "tv_server"}}
+                    if key not in {"tv_host", "tv_app", "tv_platform", "resume_key", "tv_server"}}
             self.hass.config_entries.async_update_entry(self.config_entry, data={
                 **data, "token_hash": "", "pair_hash": "", "pair_expires": 0})
             runtime = self.hass.data.get(DOMAIN)

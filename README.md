@@ -1,6 +1,6 @@
 # Foyer for Home Assistant
 
-The Home Assistant side of Foyer: a custom integration that turns each paired Roku TV into a home dashboard and cast target, plus an optional dashboard renderer. The Roku app lives in the companion repository, `foyer-roku`.
+The Home Assistant side of Foyer: a custom integration that turns each paired Roku TV or Fire TV into a home dashboard and cast target, plus an optional dashboard renderer. The Roku app lives in the companion repository, `foyer-roku`.
 
 Documentation, support, privacy policy and terms: https://www.kilotonlabs.com/foyer/
 
@@ -12,11 +12,12 @@ Documentation, support, privacy policy and terms: https://www.kilotonlabs.com/fo
 - Announcements play over whatever the TV shows and then give it back: a dashboard or camera picture reappears, and media continues where it was, paused if it was paused. The entity shows the spoken text as the title.
 - Cameras with HLS play live. Cameras without HLS (MJPEG, WebRTC-only) show as a still that refreshes every two seconds. Home Assistant's `master_playlist.m3u8` is rewritten to `playlist.m3u8`, because Roku's player never leaves a master playlist whose only variant has no `RESOLUTION`.
 - `foyer.show_view` casts a dashboard view, custom cards included, like `cast.show_lovelace_view` does for Chromecast. Roku has no web engine, so the **renderer** opens the view in headless Chromium and the TV shows a picture of it, refreshed every few seconds. View-only.
-- Queued casts nudge the TV over Roku's network control (ECP): an open app reacts at once, and a closed one is launched when there is something to show. Stop, pause and resume never open a closed app.
+- Queued casts nudge a Roku over its network control (ECP): an open app reacts at once, and a closed one is launched when there is something to show. On a Fire TV the open app keeps its status request waiting for up to three seconds, so it reacts at once too, and a closed one is opened over DIAL. Stop, pause and resume never open a closed app.
+- A Fire TV is found and opened by a multicast search on the local network. Where multicast does not reach the TV (another VLAN, or Home Assistant in Docker with bridge networking), pair it with a code; a cast then shows while Foyer is open, but cannot open a closed app.
 - Dashboard: rooms from HA areas with a short summary each (temperature, humidity, lights on, open doors and windows), devices with their state, favorites, scene and script buttons, and weather with today's low and high.
 - Controls from the TV through a fixed list of actions per device kind: lights (on/off, brightness, warm/neutral/daylight), switches, fans, covers, locks, climate target and mode, media play/pause, next and volume, scenes, scripts and buttons. Only devices the TV shows can be controlled; there is no general service call. Unlocking and moving doors, garage doors or gates is off unless allowed, and each one needs a confirmation on the TV. Stop, where the cover has it, needs neither the confirmation nor that permission. A door or garage needs its device class (Door, Garage or Gate) set in Home Assistant, or it opens like a blind.
 - Cameras: a grid of stills and one live HLS stream at a time. `foyer.show_camera` brings the TV over from another app (a doorbell, say), shows the camera with up to three device buttons, then goes back to the app that was on screen. `foyer.notify` shows a notice in the open app.
-- Pairing: the integration finds Roku TVs with Foyer installed (SSDP) and opens the app on the TV, which only asks you to confirm a four-digit number. Manual pairing with a single-use eight-digit code, valid ten minutes after you activate it, still works. Either way the TV gets a scoped, revocable token, never an administrator token.
+- Pairing: the integration finds Roku TVs with Foyer installed (SSDP), and Fire TVs when you add Foyer (DIAL), and opens the app on the TV, which only asks you to confirm a four-digit number. Manual pairing with a single-use eight-digit code, valid ten minutes after you activate it, still works. Either way the TV gets a scoped, revocable token, never an administrator token.
 
 ## Install
 
@@ -29,10 +30,10 @@ Without HACS: download `foyer-integration.zip` from the [latest release](https:/
 
 Then pair a TV:
 
-1. Install Foyer on the Roku from the Roku Channel Store and open it once.
+1. Install Foyer on the Roku from the Roku Channel Store, or on the Fire TV from the Amazon Appstore once Amazon has published it there, and open it once.
 2. Home Assistant needs a local network URL (Settings > System > Network).
-3. A discovered TV shows up in Settings > Devices & services. Choose what it shows, then confirm on the TV that it shows the same number as Home Assistant.
-4. Without discovery: Add Foyer, choose what it shows, note the pairing code and submit the second form to activate it. On the TV, open the app, choose Connect, enter the server origin (for example `http://homeassistant.local:8123`) and all eight digits.
+3. A discovered Roku shows up in Settings > Devices & services. For a Fire TV choose **Add integration**, then Foyer: it searches and offers the Fire TVs it finds. Choose what it shows, then confirm on the TV that it shows the same number as Home Assistant.
+4. When the TV is not found: Add Foyer, choose what it shows, note the pairing code and submit the second form to activate it. On the TV, open the app, choose Connect, enter the server origin (for example `http://homeassistant.local:8123`) and all eight digits.
 
 Settings per TV: home name, areas (every supported entity in them, minus hidden, disabled and diagnostic ones), extra entities, entities to hide, cameras, favorites, scenes and scripts, flagged helpers, weather, and two switches: allow control (default on) and allow unlocking and moving doors, garage doors or gates (default off). Profiles from 0.4 are migrated: their checks become extra entities and favorites, their scripts become scene buttons, and control is allowed with guarded actions off.
 
@@ -82,7 +83,7 @@ actions:
 
 ## Access and data
 
-The status API returns, for the selected areas and entities only, names, compact state values, icons, change times, the control options described above, camera names and any cast queued for that TV. It never forwards arbitrary attributes. Camera stills and streams are served only for the TV's selected cameras. Cast media URLs are short-lived signed HA URLs. The integration stores hashes of pairing codes and TV tokens, plus each TV's IP address and Roku app ID so it can wake the app. It also stores each TV's resume key (a key the TV derives from its Roku app id hash) and the server address the TV saved, used to give a TV a new token after a power cut; both are removed when you revoke the TV. To hand the screen back after a camera takeover it asks the TV which app is in front and remembers it in memory. No analytics or telemetry.
+The status API returns, for the selected areas and entities only, names, compact state values, icons, change times, the control options described above, camera names and any cast queued for that TV. It never forwards arbitrary attributes. Camera stills and streams are served only for the TV's selected cameras. Cast media URLs are short-lived signed HA URLs. The integration stores hashes of pairing codes and TV tokens, plus each TV's IP address, its serial number or the identifier a Fire TV gives itself on the network, whether it is a Roku or a Fire TV, and the app ID, so it can wake the app. For a Roku it also stores the resume key (a key the TV derives from its Roku app id hash) and the server address the TV saved, used to give a TV a new token after a power cut; both are removed when you revoke the TV. To hand the screen back after a camera takeover it asks a Roku which app is in front and remembers it in memory. No analytics or telemetry.
 
 Limits: 10 pairing attempts/minute per network address and 60 in total; 30 rejected TV tokens/minute per address and 240 in total; 60 status/stream requests/minute per TV; 40 controls per 10 s per TV, guarded actions at most one per 3 s; 1200 camera stills/minute per TV; 40 dashboard frames/minute per TV; queued casts expire after 60 s; request IDs remembered for ten minutes in memory; resume challenges 10 per minute per network address and 60 in total, each valid once for 60 seconds with at most 64 held in memory; a resume input is sent to a TV at most once a minute, and only to a TV that has stopped polling while Foyer is in front.
 
@@ -105,3 +106,5 @@ npm.cmd run verify
 ## License
 
 Copyright (c) 2026 Kiloton Labs. Licensed under the GNU General Public License v3.0 only; see [LICENSE](LICENSE). For other licensing terms, open an issue. Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+DIAL notice: see [NOTICE](NOTICE).

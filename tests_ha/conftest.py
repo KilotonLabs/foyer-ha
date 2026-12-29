@@ -19,6 +19,14 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
+def answered():
+    """What a search for Fire TVs hears; nothing unless a test puts it in. No test sends anything to the network."""
+    from unittest.mock import AsyncMock, patch
+    with patch("custom_components.foyer.api.search_dial", AsyncMock(return_value={})) as search:
+        yield search
+
+
+@pytest.fixture(autouse=True)
 def learn_tv_only_when_asked(request):
     """A TV paired by hand is asked for its serial on load and on its polls (issue 3). The other tests' TVs have no
     device-info mock, so that read is off unless a test is marked learn_tv."""

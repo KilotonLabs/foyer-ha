@@ -14,6 +14,7 @@ with zipfile.ZipFile(dist / "foyer-integration.zip", "w", zipfile.ZIP_DEFLATED) 
         if path.is_file() and (path.suffix in {".py", ".json", ".yaml"} or brand) and "__pycache__" not in path.parts:
             archive.write(path, path.relative_to(root).as_posix())
     archive.write(root / "LICENSE", "custom_components/foyer/LICENSE")  # GPL: the license travels with every copy
+    archive.write(root / "NOTICE", "custom_components/foyer/NOTICE")  # so does the DIAL notice
 checksums = {}
 for path in sorted(dist.glob("*.zip")):
     checksums[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()

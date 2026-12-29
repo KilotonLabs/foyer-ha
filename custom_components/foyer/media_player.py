@@ -17,12 +17,13 @@ from homeassistant.components.media_player import (
 from .media import Media, NeedsConversion, NoRoom, converted_id
 from .playback import DEFAULT_CAPS
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.util import dt as dt_util
 
 from .core import (
-    DOMAIN, HA_MASTER_RE, LIBRARY_ROOT, build_view_path, camera_command, media_format, new_command, notify_command, short_title, spoken_text,
+    DOMAIN, FIRE_TV, HA_MASTER_RE, LIBRARY_ROOT, build_view_path, camera_command, media_format, new_command, notify_command, short_title, spoken_text,
 )
 
 CAMERA_SOURCE = "media-source://camera/"
@@ -59,7 +60,8 @@ class FoyerPlayer(MediaPlayerEntity):
         self.link = runtime.link(entry.entry_id)
         self._attr_unique_id = entry.entry_id
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name=entry.title,
-                                            manufacturer="Foyer", model="Roku app")
+                                            manufacturer="Foyer",
+                                            model=self._model())
         # Title, content type and app name per command; shown only once the TV confirms it is on screen.
         self._meta: OrderedDict[str, tuple] = OrderedDict()
         self._position_at = None
@@ -70,7 +72,15 @@ class FoyerPlayer(MediaPlayerEntity):
         self.runtime.players[self.entry.entry_id] = self
         self.async_on_remove(lambda: self.runtime.players.pop(self.entry.entry_id, None))
 
+    def _model(self):
+        return "Fire TV app" if self.link.platform == FIRE_TV else "Roku app"
+
     def _changed(self):
+        # A TV paired with a code says what it is with its first poll, after its device page was made.
+        registry = dr.async_get(self.hass)
+        device = registry.async_get(self.device_entry.id) if self.device_entry is not None else None
+        if device is not None and device.model != self._model():
+            registry.async_update_device(device.id, model=self._model())
         self._position_at = dt_util.utcnow()
         self.async_write_ha_state()
 

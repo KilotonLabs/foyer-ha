@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.0
+
+- This version adds the Home Assistant side of Foyer for Fire TV. The Fire TV app itself is still in review at Amazon and cannot be installed yet. Until it is in the Amazon Appstore, there is nothing to pair on a Fire TV.
+- Foyer for Fire TV. When you add Foyer, Home Assistant looks for a Fire TV that has the app, opens the app and pairs it with a match number. A Fire TV does not show up under Discovered by itself. Pairing with a code typed on the TV works as well.
+- Add Foyer by hand now searches for Fire TVs before it shows its form, for every owner. That takes two and a half seconds when none answers, and up to about ten when a device answers the search and then stalls. If the search fails, the form opens as before.
+- A cast to a Fire TV with Foyer closed opens Foyer, where the search (multicast) reaches the TV. Where it does not, on another VLAN or from a Home Assistant in Docker bridge networking, the TV pairs with a code and shows casts while Foyer is open. While Foyer is open, the TV receives a command as soon as Home Assistant has it: its status request may ask to be held for up to three seconds (`wait=1`).
+- A Fire TV shows as "Fire TV app" on its device page, and diagnostics name the platform.
+- Nothing else changes for a Roku TV: its requests, its answers and its saved data stay as they were, apart from the platform being saved with the TV's address.
+
 ## 1.3.2
 
 - A cover with the device class Door is guarded like a garage door or gate: opening and closing it needs the setting that allows unlocking and a held OK on the TV.

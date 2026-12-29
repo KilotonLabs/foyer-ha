@@ -13,7 +13,7 @@ checksums = json.loads((dist / "checksums.json").read_text())
 name = "foyer-integration.zip"
 allowed = {"custom_components/foyer/" + item for item in
            ["__init__.py", "api.py", "core.py", "config_flow.py", "diagnostics.py", "media.py", "media_player.py", "playback.py", "services.py", "thumbs.py", "services.yaml",
-            "manifest.json", "strings.json", "translations/en.json", "LICENSE", "brand/icon.png", "brand/icon@2x.png"]}
+            "manifest.json", "strings.json", "translations/en.json", "LICENSE", "NOTICE", "brand/icon.png", "brand/icon@2x.png"]}
 ICON_SIZES = {"brand/icon.png": 256, "brand/icon@2x.png": 512}
 
 
@@ -50,5 +50,7 @@ with ZipFile(path) as archive:
             json.loads(content)
         elif item.filename.endswith("LICENSE"):
             assert "GNU GENERAL PUBLIC LICENSE" in content and "Version 3" in content, item.filename
+        elif item.filename.endswith("NOTICE"):
+            assert "DIAL Specification" in content and "Netflix, Inc." in content, item.filename
     assert archive.read("custom_components/foyer/strings.json") == archive.read("custom_components/foyer/translations/en.json")
 print(f"Verified {name}: {len(allowed)} allowed files, CRCs, SHA-256, syntax, icon sizes, and packaging boundary.")
